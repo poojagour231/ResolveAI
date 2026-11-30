@@ -1,0 +1,6 @@
+{
+  "name": "ResolveAI",
+  "description": "Enterprise AI Complaint Intelligence & Resolution Platform for automated triage, priority scoring, SLA monitoring, and customer response drafting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
