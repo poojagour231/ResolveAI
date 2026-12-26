@@ -5,14 +5,17 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
-  Bot,
+  BookOpen,
   CalendarDays,
   CheckCircle2,
   Clock3,
   Cpu,
+  FileSpreadsheet,
   Inbox,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Ticket,
   Users,
 } from 'lucide-react';
@@ -21,6 +24,7 @@ import { api, ApiError, HealthResponse } from '../api/client';
 import { formatDuration } from '../utils/sla';
 import { formatShortDateTime } from './StatusVisuals';
 import { useToast } from './ui/Primitives';
+import { InfoTip } from './ui/InfoTip';
 
 type DateRange = '7d' | '30d' | '90d' | 'all';
 
@@ -41,10 +45,10 @@ interface PeriodBounds {
 }
 
 const PRIORITY_COLORS: Record<string, string> = {
-  Critical: '#EF4444',
-  High: '#F59E0B',
-  Medium: '#22D3EE',
-  Low: '#64748B',
+  Critical: '#E85D68',
+  High: '#D97706',
+  Medium: '#171717',
+  Low: '#9CA3AF',
 };
 
 function localDate(date: Date): string {
@@ -78,7 +82,7 @@ function getPeriodBounds(range: DateRange): PeriodBounds {
 function percentChange(current: number, previous: number): string | null {
   if (previous <= 0) return null;
   const delta = Math.round(((current - previous) / previous) * 100);
-  return `${delta > 0 ? '+' : ''}${delta}% vs prior period`;
+  return `${delta > 0 ? '+' : ''}${delta}% vs prior`;
 }
 
 function formatDateLabel(value: string): string {
@@ -99,7 +103,10 @@ function makeLinePath(values: number[], width: number, height: number, max: numb
 
   return values
     .map((value, index) => {
-      const x = values.length === 1 ? left + usableWidth / 2 : left + (index / (values.length - 1)) * usableWidth;
+      const x =
+        values.length === 1
+          ? left + usableWidth / 2
+          : left + (index / (values.length - 1)) * usableWidth;
       const y = bottom - (value / max) * usableHeight;
       return `${index === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
     })
@@ -179,19 +186,32 @@ function LineChart({
           const value = Math.round((max * (3 - step)) / 3);
           return (
             <g key={step}>
-              <line x1={left} x2={right} y1={y} y2={y} stroke="#26344B" strokeDasharray="3 5" />
-              <text x="0" y={y + 4} fill="#94A3B8" fontSize="12">
+              <line
+                x1={left}
+                x2={right}
+                y1={y}
+                y2={y}
+                className="stroke-[#E5E7EB] dark:stroke-[#29292B]"
+                strokeDasharray="3 5"
+              />
+              <text x="0" y={y + 4} className="fill-neutral-500" fontSize="11.5">
                 {value}
               </text>
             </g>
           );
         })}
-        <path d={totalPath} fill="none" stroke="#8B5CF6" strokeWidth="3" strokeLinejoin="round" />
+        <path
+          d={totalPath}
+          fill="none"
+          className="stroke-[#171717] dark:stroke-[#F5F5F5]"
+          strokeWidth="2.5"
+          strokeLinejoin="round"
+        />
         <path
           d={resolvedPath}
           fill="none"
-          stroke="#22D3EE"
-          strokeWidth="2"
+          stroke="#E85D68"
+          strokeWidth="2.2"
           strokeLinejoin="round"
         />
         {points.map((point, index) => {
@@ -206,12 +226,11 @@ function LineChart({
               cx={x}
               cy={y}
               r={points.length > 35 ? 1.8 : 3}
-              fill="#8B5CF6"
-              stroke="#111B2E"
+              className="fill-[#171717] stroke-white dark:fill-[#F5F5F5] dark:stroke-[#171717]"
               strokeWidth="2"
             >
               <title>
-                {formatDateLabel(point.date)}: {point.total} complaints
+                {formatDateLabel(point.date)}: {point.total} complaints ({point.resolved} resolved)
               </title>
             </circle>
           );
@@ -227,21 +246,21 @@ function LineChart({
               x={x}
               y={height - 5}
               textAnchor={index === 0 ? 'start' : index === points.length - 1 ? 'end' : 'middle'}
-              fill="#94A3B8"
-              fontSize="12"
+              className="fill-neutral-500"
+              fontSize="11.5"
             >
               {formatDateLabel(points[index].date)}
             </text>
           );
         })}
       </svg>
-      <div className="flex flex-wrap gap-5 border-t border-[#26344B] pt-3 text-sm text-slate-400">
+      <div className="flex flex-wrap gap-5 border-t border-[#E5E7EB] dark:border-[#29292B] pt-3 text-[12.5px] text-neutral-600 dark:text-neutral-400">
         <span className="inline-flex items-center gap-2">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#8B5CF6]" />
+          <span className="h-2.5 w-2.5 rounded-sm bg-[#171717] dark:bg-[#F5F5F5]" />
           Complaints received
         </span>
         <span className="inline-flex items-center gap-2">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#22D3EE]" />
+          <span className="h-2.5 w-2.5 rounded-sm bg-[#E85D68]" />
           Resolved
         </span>
       </div>
@@ -259,7 +278,14 @@ function PriorityDonut({ analytics }: { analytics: AnalyticsSummary }) {
     <div className="flex flex-col items-center gap-6 sm:flex-row sm:justify-between">
       <div className="relative h-44 w-44 shrink-0">
         <svg viewBox="0 0 160 160" role="img" aria-label="Complaint priority distribution">
-          <circle cx="80" cy="80" r={radius} fill="none" stroke="#26344B" strokeWidth="18" />
+          <circle
+            cx="80"
+            cy="80"
+            r={radius}
+            fill="none"
+            className="stroke-[#F4F4F5] dark:stroke-[#242427]"
+            strokeWidth="18"
+          />
           {total > 0 &&
             analytics.byUrgency.map((item) => {
               const segment = (item.count / total) * circumference;
@@ -270,7 +296,7 @@ function PriorityDonut({ analytics }: { analytics: AnalyticsSummary }) {
                   cy="80"
                   r={radius}
                   fill="none"
-                  stroke={PRIORITY_COLORS[item.label] ?? '#64748B'}
+                  stroke={PRIORITY_COLORS[item.label] ?? '#9CA3AF'}
                   strokeWidth="18"
                   strokeDasharray={`${segment} ${circumference - segment}`}
                   strokeDashoffset={-offset}
@@ -286,23 +312,28 @@ function PriorityDonut({ analytics }: { analytics: AnalyticsSummary }) {
             })}
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className="font-display text-3xl font-semibold tabular-nums text-white">{total}</span>
-          <span className="text-sm text-slate-400">complaints</span>
+          <span className="font-display text-3xl font-bold tabular-nums text-[#252525] dark:text-[#F5F5F5]">
+            {total}
+          </span>
+          <span className="text-xs text-neutral-500">complaints</span>
         </div>
       </div>
       <div className="w-full space-y-3">
         {analytics.byUrgency.map((item) => (
-          <div key={item.label} className="flex items-center justify-between gap-4 text-sm">
-            <span className="inline-flex items-center gap-2 text-slate-300">
+          <div
+            key={item.label}
+            className="flex items-center justify-between gap-4 text-[13px] border-b border-[#F4F4F5] dark:border-[#242427] pb-2 last:border-0 last:pb-0"
+          >
+            <span className="inline-flex items-center gap-2.5 text-[#252525] dark:text-neutral-200 font-medium">
               <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ backgroundColor: PRIORITY_COLORS[item.label] ?? '#64748B' }}
+                className="h-2.5 w-2.5 rounded-sm shrink-0"
+                style={{ backgroundColor: PRIORITY_COLORS[item.label] ?? '#9CA3AF' }}
               />
               {item.label}
             </span>
-            <span className="font-mono tabular-nums text-slate-300">
+            <span className="font-mono tabular-nums text-[#252525] dark:text-neutral-200">
               {item.count}
-              <span className="ml-2 text-slate-500">
+              <span className="ml-2 text-neutral-500">
                 {total > 0 ? `${item.percentage}%` : '—'}
               </span>
             </span>
@@ -315,9 +346,9 @@ function PriorityDonut({ analytics }: { analytics: AnalyticsSummary }) {
 
 function EmptyPanel({ message = 'No operational data available yet' }: { message?: string }) {
   return (
-    <div className="flex min-h-44 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[#26344B] bg-[#0D1424]/60 px-5 text-center">
-      <Activity className="h-5 w-5 text-slate-500" aria-hidden="true" />
-      <p className="text-sm text-slate-400">{message}</p>
+    <div className="flex min-h-44 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[#E5E7EB] dark:border-[#29292B] bg-[#F9FAFB] dark:bg-[#141416] px-5 text-center">
+      <Activity className="h-5 w-5 text-neutral-400" aria-hidden="true" />
+      <p className="text-[13px] text-neutral-500">{message}</p>
     </div>
   );
 }
@@ -328,48 +359,55 @@ function MetricCard({
   detail,
   trend,
   icon: Icon,
-  accent,
+  highlight,
 }: {
   title: string;
   value: string | number;
   detail: string;
   trend: string | null;
   icon: typeof Ticket;
-  accent: string;
+  highlight?: 'crimson' | 'green' | 'neutral';
 }) {
   const increasing = trend?.startsWith('+') ?? false;
   const decreasing = trend?.startsWith('-') ?? false;
   const favorableChange =
     (title === 'Resolved Complaints' && increasing) ||
-    ((title === 'Open Complaints' || title === 'Critical Complaints') && decreasing);
+    ((title === 'Open Complaints' || title === 'Escalated Complaints' || title === 'Critical Complaints') &&
+      decreasing);
   const unfavorableChange =
-    ((title === 'Open Complaints' || title === 'Critical Complaints') && increasing) ||
+    ((title === 'Open Complaints' || title === 'Escalated Complaints' || title === 'Critical Complaints') &&
+      increasing) ||
     (title === 'Resolved Complaints' && decreasing);
   const trendColor = favorableChange
-    ? 'text-[#22C55E]'
+    ? 'text-[#15803D] dark:text-[#4ADE80]'
     : unfavorableChange
-      ? 'text-[#EF4444]'
-      : 'text-slate-400';
+      ? 'text-[#C4454F]'
+      : 'text-neutral-500';
+
+  const iconWrap =
+    highlight === 'crimson'
+      ? 'bg-[#F07878]/10 text-[#C4454F]'
+      : highlight === 'green'
+        ? 'bg-[#15803D]/10 text-[#15803D] dark:text-[#4ADE80]'
+        : 'bg-[#F4F4F5] dark:bg-[#242427] text-[#252525] dark:text-neutral-200';
 
   return (
-    <section className="rounded-xl border border-[#26344B] bg-[#111B2E] p-5 shadow-sm">
+    <section className="surface-card surface-card-hover rounded-xl p-5">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-sm font-medium text-slate-400">{title}</h2>
-          <p className="mt-3 font-display text-3xl font-semibold tabular-nums tracking-tight text-white">
+          <h2 className="text-[13px] font-medium text-neutral-600 dark:text-neutral-400">{title}</h2>
+          <p className="mt-2.5 font-display text-3xl font-bold tabular-nums tracking-tight text-[#252525] dark:text-[#F5F5F5]">
             {value}
           </p>
         </div>
-        <span className={`rounded-lg bg-[#17243A] p-2.5 ${accent}`}>
-          <Icon className="h-5 w-5" aria-hidden="true" />
+        <span className={`rounded-lg p-2.5 ${iconWrap}`}>
+          <Icon className="h-4.5 w-4.5" aria-hidden="true" />
         </span>
       </div>
-      <div className="mt-3 flex min-h-5 flex-wrap items-center justify-between gap-2 text-sm">
-        <span className="text-slate-500">{detail}</span>
+      <div className="mt-3 flex min-h-5 flex-wrap items-center justify-between gap-2 text-[12px]">
+        <span className="text-neutral-500">{detail}</span>
         {trend && (
-          <span
-            className={`inline-flex items-center gap-1 ${trendColor}`}
-          >
+          <span className={`inline-flex items-center gap-1 font-medium ${trendColor}`}>
             {increasing ? (
               <ArrowUpRight className="h-3.5 w-3.5" />
             ) : decreasing ? (
@@ -461,7 +499,10 @@ export function OverviewView({
 
   const linePoints = useLineChartPoints(analytics, dateRange);
   const liveTicketIds = useMemo(
-    () => new Set(complaints.filter((complaint) => !complaint.isDemo).map((complaint) => complaint.id)),
+    () =>
+      new Set(
+        complaints.filter((complaint) => !complaint.isDemo).map((complaint) => complaint.id)
+      ),
     [complaints]
   );
   const recentActivities = useMemo(
@@ -473,53 +514,64 @@ export function OverviewView({
     [activities, liveTicketIds]
   );
 
+  const recentComplaints = useMemo(
+    () =>
+      complaints
+        .filter((complaint) => !complaint.isDemo)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        .slice(0, 5),
+    [complaints]
+  );
+
   const kpis = useMemo(() => {
     if (!analytics) return [];
     const total = analytics.totalComplaints;
     const previousTotal = previousAnalytics?.totalComplaints;
     const previousOpen = previousAnalytics?.openComplaints;
-    const previousCritical = previousAnalytics?.criticalComplaints;
     const previousResolved = previousAnalytics?.resolvedComplaints;
+    const previousEscalated = previousAnalytics?.escalatedComplaints;
 
     return [
       {
         title: 'Total Complaints',
         value: total,
-        detail: 'Cases created in selected period',
+        detail: 'Cases created in period',
         trend: previousTotal !== undefined ? percentChange(total, previousTotal) : null,
         icon: Ticket,
-        accent: 'text-[#8B5CF6]',
+        highlight: 'neutral' as const,
       },
       {
         title: 'Open Complaints',
         value: analytics.openComplaints,
         detail: 'Awaiting resolution',
         trend:
-          previousOpen !== undefined ? percentChange(analytics.openComplaints, previousOpen) : null,
-        icon: Inbox,
-        accent: 'text-[#22D3EE]',
-      },
-      {
-        title: 'Critical Complaints',
-        value: analytics.criticalComplaints,
-        detail: 'At critical priority in selected period',
-        trend:
-          previousCritical !== undefined
-            ? percentChange(analytics.criticalComplaints, previousCritical)
+          previousOpen !== undefined
+            ? percentChange(analytics.openComplaints, previousOpen)
             : null,
-        icon: AlertCircle,
-        accent: 'text-[#EF4444]',
+        icon: Inbox,
+        highlight: 'neutral' as const,
       },
       {
         title: 'Resolved Complaints',
         value: analytics.resolvedComplaints,
-        detail: 'Resolved in selected period',
+        detail: 'Closed in selected period',
         trend:
           previousResolved !== undefined
             ? percentChange(analytics.resolvedComplaints, previousResolved)
             : null,
         icon: CheckCircle2,
-        accent: 'text-[#22C55E]',
+        highlight: 'green' as const,
+      },
+      {
+        title: 'Escalated Complaints',
+        value: analytics.escalatedComplaints,
+        detail: `${analytics.criticalComplaints} critical priority`,
+        trend:
+          previousEscalated !== undefined
+            ? percentChange(analytics.escalatedComplaints, previousEscalated)
+            : null,
+        icon: ShieldAlert,
+        highlight: 'crimson' as const,
       },
     ];
   }, [analytics, previousAnalytics]);
@@ -538,57 +590,43 @@ export function OverviewView({
       : refreshing
         ? 'Checking backend'
         : 'Backend unavailable';
-  const backendStatusColor =
-    health?.status === 'ok'
-      ? 'text-[#22C55E]'
-      : refreshing
-        ? 'text-[#F59E0B]'
-        : 'text-[#EF4444]';
 
   return (
-    <main className="mx-auto max-w-[1600px] space-y-7 p-5 sm:p-7 xl:p-9">
-      <header className="overflow-hidden rounded-2xl border border-[#26344B] bg-gradient-to-br from-[#111B2E] via-[#111B2E] to-[#17243A]">
-        <div className="flex flex-col gap-6 p-5 sm:p-7 xl:flex-row xl:items-end xl:justify-between">
-          <div className="max-w-3xl">
-            <div className="flex items-center gap-2 text-sm text-slate-400">
-              <CalendarDays className="h-4 w-4 text-[#22D3EE]" />
-              {todayLabel}
-            </div>
-            <h1 className="mt-3 font-display text-4xl font-bold tracking-tight text-white sm:text-5xl">
-              ResolveAI
-            </h1>
-            <p className="mt-2 text-base font-semibold text-[#22D3EE] sm:text-lg">
-              AI-Powered Complaint Analysis &amp; Resolution Platform
-            </p>
-            <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-300 sm:text-base">
-              Bring complaint intake, AI-assisted triage, resolution tracking, and SLA oversight
-              together in one operational workspace.
-            </p>
-            <div
-              className={`mt-4 inline-flex items-center gap-2 rounded-full border border-[#26344B] bg-[#0D1424]/80 px-3 py-1.5 text-sm font-medium ${backendStatusColor}`}
-              role="status"
-              aria-live="polite"
-            >
+    <main className="mx-auto max-w-[1520px] space-y-6 p-5 sm:p-7 animate-fade-up">
+      {/* Executive Header */}
+      <header className="surface-card rounded-2xl p-6 sm:p-7">
+        <div className="flex flex-col gap-5 xl:flex-row xl:items-end xl:justify-between">
+          <div className="max-w-2xl space-y-2">
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-neutral-500">
+              <CalendarDays className="h-3.5 w-3.5 text-[#C4454F]" aria-hidden="true" />
+              <span>{todayLabel}</span>
+              <span aria-hidden="true">·</span>
               <span
-                className={`h-2 w-2 rounded-full ${
+                className={
                   health?.status === 'ok'
-                    ? 'bg-[#22C55E]'
-                    : refreshing
-                      ? 'animate-pulse bg-[#F59E0B]'
-                      : 'bg-[#EF4444]'
-                }`}
-              />
-              {backendStatusLabel}
+                    ? 'text-[#15803D] dark:text-[#4ADE80] font-medium'
+                    : 'text-[#C4454F] font-medium'
+                }
+              >
+                {backendStatusLabel}
+              </span>
             </div>
+            <h1 className="font-display text-[28px] sm:text-[32px] font-bold tracking-tight text-[#252525] dark:text-[#F5F5F5] leading-tight">
+              Operations Overview
+            </h1>
+            <p className="text-[14px] leading-relaxed text-neutral-600 dark:text-neutral-400">
+              See all customer complaints at a glance, spot urgent escalations, and track how
+              quickly your team resolves issues.
+            </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3 xl:justify-end">
-            <label className="flex items-center gap-2 text-sm text-slate-400">
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <label className="flex items-center gap-2 text-sm">
               <span className="sr-only">Dashboard date range</span>
-              <CalendarDays className="h-4 w-4" aria-hidden="true" />
               <select
                 value={dateRange}
                 onChange={(event) => setDateRange(event.target.value as DateRange)}
-                className="rounded-lg border border-[#26344B] bg-[#111B2E] px-3 py-2.5 text-sm text-white focus:border-[#8B5CF6] focus:outline-none"
+                className="rounded-lg border border-[#E5E7EB] dark:border-[#323236] bg-[#F9FAFB] dark:bg-[#111113] px-3 py-2 text-[13px] font-medium text-[#252525] dark:text-[#F5F5F5] focus:border-[#F07878] focus:outline-none"
               >
                 <option value="7d">Last 7 days</option>
                 <option value="30d">Last 30 days</option>
@@ -600,18 +638,18 @@ export function OverviewView({
               type="button"
               onClick={() => void loadDashboard(true)}
               disabled={refreshing}
-              className="inline-flex items-center gap-2 rounded-lg border border-[#26344B] bg-[#111B2E] px-3.5 py-2.5 text-sm font-medium text-slate-200 transition-colors hover:border-[#8B5CF6]/70 hover:bg-[#17243A] disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-lg border border-[#E5E7EB] dark:border-[#323236] bg-white dark:bg-[#1E1E20] px-3.5 py-2 text-[13px] font-medium text-[#252525] dark:text-[#F5F5F5] transition-colors hover:bg-[#F4F4F5] dark:hover:bg-[#262629] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer whitespace-nowrap"
             >
-              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               Refresh dashboard
             </button>
             <button
               type="button"
               onClick={() => onNavigate('resolution')}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#8B5CF6] px-3.5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#7C3AED]"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#E85D68] px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#D94C58] cursor-pointer whitespace-nowrap"
             >
-              New analysis
-              <ArrowRight className="h-4 w-4" />
+              New AI Analysis
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -620,22 +658,23 @@ export function OverviewView({
       {errorMessage && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-3 text-sm text-[#FCA5A5]"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#F07878]/30 bg-[#F07878]/[0.06] px-4 py-3 text-[13px] text-[#A6323C] dark:text-[#F87171]"
         >
           <span className="inline-flex items-center gap-2">
-            <AlertCircle className="h-4 w-4" />
+            <AlertCircle className="h-4 w-4 shrink-0" />
             {errorMessage}
           </span>
           <button
             type="button"
             onClick={() => void loadDashboard(true)}
-            className="font-medium text-white underline underline-offset-2"
+            className="font-semibold underline underline-offset-2 cursor-pointer"
           >
             Retry
           </button>
         </div>
       )}
 
+      {/* KPI Strip */}
       <section
         aria-label="Key performance indicators"
         className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
@@ -644,41 +683,122 @@ export function OverviewView({
           ? Array.from({ length: 4 }, (_, index) => (
               <div
                 key={index}
-                className="h-36 animate-pulse rounded-xl border border-[#26344B] bg-[#111B2E]"
+                className="h-32 animate-pulse rounded-xl border border-[#E5E7EB] dark:border-[#29292B] bg-white dark:bg-[#171717]"
               />
             ))
           : kpis.map((item) => <MetricCard key={item.title} {...item} />)}
       </section>
 
+      {/* Quick Actions Strip */}
+      <section
+        aria-label="Quick actions"
+        className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
+      >
+        {[
+          {
+            label: 'New AI Analysis',
+            desc: 'Diagnose a complaint',
+            nav: 'resolution' as NavSection,
+            icon: Sparkles,
+            accent: true,
+          },
+          {
+            label: 'All Support Tickets',
+            desc: 'Browse & filter queue',
+            nav: 'tickets' as NavSection,
+            icon: FileSpreadsheet,
+          },
+          {
+            label: 'Escalation Center',
+            desc: 'Review flagged cases',
+            nav: 'escalations' as NavSection,
+            icon: ShieldAlert,
+          },
+          {
+            label: 'Conversations',
+            desc: 'Open ticket replies',
+            nav: 'inbox' as NavSection,
+            icon: Inbox,
+          },
+          {
+            label: 'Knowledge Base',
+            desc: 'Manage policy docs',
+            nav: 'knowledge' as NavSection,
+            icon: BookOpen,
+          },
+        ].map((action) => {
+          const Icon = action.icon;
+          return (
+            <button
+              key={action.nav}
+              type="button"
+              onClick={() => onNavigate(action.nav)}
+              className={`surface-card surface-card-hover rounded-xl p-3.5 text-left flex items-center gap-3 cursor-pointer ${
+                action.accent ? 'border-[#F07878]/35' : ''
+              }`}
+            >
+              <span
+                className={`rounded-lg p-2 shrink-0 ${
+                  action.accent
+                    ? 'bg-[#E85D68] text-white'
+                    : 'bg-[#F4F4F5] dark:bg-[#242427] text-[#252525] dark:text-[#F5F5F5]'
+                }`}
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-[12.5px] font-semibold text-[#252525] dark:text-[#F5F5F5]">
+                  {action.label}
+                </span>
+                <span className="block truncate text-[11.5px] text-[#6B7280] dark:text-neutral-400">
+                  {action.desc}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </section>
+
       {!loading && !operationalDataAvailable && (
-        <section className="rounded-xl border border-[#26344B] bg-[#111B2E] px-5 py-6 sm:px-7">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-            <span className="rounded-lg bg-[#17243A] p-2.5 text-[#22D3EE]">
-              <Activity className="h-5 w-5" />
-            </span>
-            <div>
-              <h2 className="font-display text-lg font-semibold text-white">
-                No operational data available yet
-              </h2>
-              <p className="mt-1 text-sm text-slate-400">
-                This dashboard excludes demo complaints. Real support metrics will appear here as
-                customer cases are analyzed and managed.
-              </p>
+        <section className="surface-card rounded-xl px-6 py-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <Activity className="h-5 w-5 text-[#C4454F] mt-0.5 shrink-0" />
+              <div>
+                <h2 className="font-display text-base font-bold text-[#252525] dark:text-[#F5F5F5]">
+                  No live operational data yet
+                </h2>
+                <p className="mt-0.5 text-[13px] text-neutral-600 dark:text-neutral-400">
+                  Overview metrics exclude demo samples. Submit a complaint in New AI Analysis or
+                  load samples in Workspace Settings to explore the dashboard.
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('tickets')}
+              className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#C4454F] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              View All Tickets
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
         </section>
       )}
 
+      {/* Charts Row */}
       <section className="grid gap-5 xl:grid-cols-2">
-        <article className="rounded-xl border border-[#26344B] bg-[#111B2E] p-5 sm:p-6">
+        <article className="surface-card rounded-xl p-6">
           <div className="mb-5">
-            <h2 className="font-display text-lg font-semibold text-white">Complaint Volume Trends</h2>
-            <p className="mt-1 text-sm text-slate-400">
+            <h2 className="font-display text-[17px] font-bold text-[#252525] dark:text-[#F5F5F5]">
+              Complaint Volume Trends
+            </h2>
+            <p className="mt-0.5 text-[13px] text-neutral-500">
               New and resolved complaints across the selected period
             </p>
           </div>
           {loading && !analytics ? (
-            <div className="h-64 animate-pulse rounded-lg bg-[#17243A]" />
+            <div className="h-64 animate-pulse rounded-lg bg-[#F4F4F5] dark:bg-[#242427]" />
           ) : !operationalDataAvailable ? (
             <EmptyPanel />
           ) : (
@@ -686,17 +806,17 @@ export function OverviewView({
           )}
         </article>
 
-        <article className="rounded-xl border border-[#26344B] bg-[#111B2E] p-5 sm:p-6">
+        <article className="surface-card rounded-xl p-6">
           <div className="mb-5">
-            <h2 className="font-display text-lg font-semibold text-white">
+            <h2 className="font-display text-[17px] font-bold text-[#252525] dark:text-[#F5F5F5]">
               Complaint Priority Distribution
             </h2>
-            <p className="mt-1 text-sm text-slate-400">
+            <p className="mt-0.5 text-[13px] text-neutral-500">
               Actual ticket counts by current priority
             </p>
           </div>
           {loading && !analytics ? (
-            <div className="h-44 animate-pulse rounded-lg bg-[#17243A]" />
+            <div className="h-44 animate-pulse rounded-lg bg-[#F4F4F5] dark:bg-[#242427]" />
           ) : operationalDataAvailable && analytics ? (
             <PriorityDonut analytics={analytics} />
           ) : (
@@ -705,13 +825,16 @@ export function OverviewView({
         </article>
       </section>
 
+      {/* Operational Triad */}
       <section className="grid gap-5 xl:grid-cols-3">
-        <article className="rounded-xl border border-[#26344B] bg-[#111B2E] p-5">
-          <div className="mb-5 flex items-center gap-2">
-            <Users className="h-5 w-5 text-[#22D3EE]" />
+        <article className="surface-card rounded-xl p-6">
+          <div className="mb-5 flex items-center gap-2.5">
+            <Users className="h-4.5 w-4.5 text-[#C4454F]" />
             <div>
-              <h2 className="font-display text-base font-semibold text-white">Department Workload</h2>
-              <p className="text-sm text-slate-400">Open queue and resolved work</p>
+              <h2 className="font-display text-base font-bold text-[#252525] dark:text-[#F5F5F5]">
+                Department Workload
+              </h2>
+              <p className="text-[12.5px] text-neutral-500">Open queue and resolved work</p>
             </div>
           </div>
           {!operationalDataAvailable || !analytics?.byDepartment.some((item) => item.count > 0) ? (
@@ -727,15 +850,17 @@ export function OverviewView({
                   );
                   return (
                     <div key={department.label} className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-3 text-sm">
-                        <span className="truncate text-slate-300">{department.label}</span>
-                        <span className="shrink-0 font-mono tabular-nums text-slate-400">
+                      <div className="flex items-center justify-between gap-3 text-[13px]">
+                        <span className="truncate font-medium text-[#252525] dark:text-neutral-200">
+                          {department.label}
+                        </span>
+                        <span className="shrink-0 font-mono text-[12px] tabular-nums text-neutral-500">
                           {department.open} open · {department.resolved} resolved
                         </span>
                       </div>
-                      <div className="h-2 overflow-hidden rounded-full bg-[#17243A]">
+                      <div className="h-1.5 overflow-hidden rounded-full bg-[#F4F4F5] dark:bg-[#242427]">
                         <div
-                          className="h-full rounded-full bg-[#22D3EE]"
+                          className="h-full rounded-full bg-[#E85D68] transition-all duration-300"
                           style={{ width: `${(department.open / maxOpen) * 100}%` }}
                         />
                       </div>
@@ -746,50 +871,50 @@ export function OverviewView({
           )}
         </article>
 
-        <article className="rounded-xl border border-[#26344B] bg-[#111B2E] p-5">
-          <div className="mb-5 flex items-center gap-2">
-            <CheckCircle2 className="h-5 w-5 text-[#22C55E]" />
+        <article className="surface-card rounded-xl p-6">
+          <div className="mb-5 flex items-center gap-2.5">
+            <CheckCircle2 className="h-4.5 w-4.5 text-[#15803D] dark:text-[#4ADE80]" />
             <div>
-              <h2 className="font-display text-base font-semibold text-white">
+              <h2 className="font-display text-base font-bold text-[#252525] dark:text-[#F5F5F5]">
                 Resolution Performance
               </h2>
-              <p className="text-sm text-slate-400">Completed cases and handling time</p>
+              <p className="text-[12.5px] text-neutral-500">Completed cases and handling time</p>
             </div>
           </div>
           {!operationalDataAvailable || !analytics ? (
             <EmptyPanel />
           ) : (
             <div className="space-y-4">
-              <div className="rounded-lg bg-[#17243A] p-4">
-                <div className="text-sm text-slate-400">Resolution rate</div>
-                <div className="mt-1 font-display text-2xl font-semibold text-white">
+              <div className="rounded-lg bg-[#F4F4F5] dark:bg-[#242427] p-4">
+                <div className="text-[12px] text-neutral-500">Resolution rate</div>
+                <div className="mt-1 font-display text-3xl font-bold tabular-nums text-[#252525] dark:text-[#F5F5F5]">
                   {Math.round((analytics.resolvedComplaints / analytics.totalComplaints) * 100)}%
                 </div>
-                <div className="mt-1 text-sm text-slate-500">
+                <div className="mt-1 text-[12px] text-neutral-500">
                   {analytics.resolvedComplaints} of {analytics.totalComplaints} complaints resolved
                 </div>
               </div>
-              <div className="flex items-center justify-between gap-3 text-sm">
-                <span className="inline-flex items-center gap-2 text-slate-400">
+              <div className="flex items-center justify-between gap-3 text-[13px]">
+                <span className="inline-flex items-center gap-2 text-neutral-600 dark:text-neutral-400">
                   <Clock3 className="h-4 w-4" />
                   Average resolution time
                 </span>
-                <span className="font-medium text-white">
+                <span className="font-mono font-semibold text-[#252525] dark:text-[#F5F5F5]">
                   {analytics.avgResolutionMinutes === null
                     ? 'Not available'
                     : formatDuration(analytics.avgResolutionMinutes)}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-lg border border-[#26344B] p-3">
-                  <div className="text-sm text-slate-500">AI-assisted</div>
-                  <div className="mt-1 font-mono text-lg text-white">
+              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#E5E7EB] dark:border-[#29292B]">
+                <div>
+                  <div className="text-[12px] text-neutral-500">AI-assisted</div>
+                  <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-[#252525] dark:text-[#F5F5F5]">
                     {analytics.aiAssistedResolutions}
                   </div>
                 </div>
-                <div className="rounded-lg border border-[#26344B] p-3">
-                  <div className="text-sm text-slate-500">Human-assisted</div>
-                  <div className="mt-1 font-mono text-lg text-white">
+                <div>
+                  <div className="text-[12px] text-neutral-500">Human-assisted</div>
+                  <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-[#252525] dark:text-[#F5F5F5]">
                     {analytics.humanAssistedResolutions}
                   </div>
                 </div>
@@ -798,165 +923,238 @@ export function OverviewView({
           )}
         </article>
 
-        <article className="rounded-xl border border-[#26344B] bg-[#111B2E] p-5">
-          <div className="mb-5 flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-[#F59E0B]" />
+        <article className="surface-card rounded-xl p-6">
+          <div className="mb-5 flex items-center gap-2.5">
+            <ShieldCheck className="h-4.5 w-4.5 text-[#C4454F]" />
             <div>
-              <h2 className="font-display text-base font-semibold text-white">SLA Health</h2>
-              <p className="text-sm text-slate-400">Current response target performance</p>
+              <h2 className="font-display text-base font-bold text-[#252525] dark:text-[#F5F5F5] inline-flex items-center gap-1.5">
+                SLA Health
+                <InfoTip text="SLA (Service Level Agreement) tracks whether complaints are resolved within the expected time target." />
+              </h2>
+              <p className="text-[12.5px] text-neutral-500">Expected resolution time targets</p>
             </div>
           </div>
           {!operationalDataAvailable || !analytics ? (
             <EmptyPanel />
           ) : (
             <div className="space-y-4">
-              <div className="rounded-lg bg-[#17243A] p-4">
-                <div className="text-sm text-slate-400">Compliance</div>
+              <div className="rounded-lg bg-[#F4F4F5] dark:bg-[#242427] p-4">
+                <div className="text-[12px] text-neutral-500">Compliance rate</div>
                 <div
-                  className={`mt-1 font-display text-2xl font-semibold ${
-                    analytics.slaComplianceRate < 90 ? 'text-[#F59E0B]' : 'text-[#22C55E]'
+                  className={`mt-1 font-display text-3xl font-bold tabular-nums ${
+                    analytics.slaComplianceRate < 90
+                      ? 'text-[#C4454F]'
+                      : 'text-[#15803D] dark:text-[#4ADE80]'
                   }`}
                 >
                   {analytics.slaComplianceRate}%
                 </div>
-                <div className="mt-1 text-sm text-slate-500">
+                <div className="mt-1 text-[12px] text-neutral-500">
                   {analytics.totalComplaints} complaints in selected period
                 </div>
               </div>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-400">Overdue</span>
-                <span className="font-mono text-[#EF4444]">{analytics.overdueSlaCount}</span>
+              <div className="flex items-center justify-between text-[13px] border-b border-[#E5E7EB] dark:border-[#29292B] pb-2">
+                <span className="text-neutral-600 dark:text-neutral-400">Overdue</span>
+                <span className="font-mono font-semibold text-[#C4454F] tabular-nums">
+                  {analytics.overdueSlaCount}
+                </span>
               </div>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-400">At risk</span>
-                <span className="font-mono text-[#F59E0B]">{analytics.atRiskSlaCount}</span>
+              <div className="flex items-center justify-between text-[13px]">
+                <span className="text-neutral-600 dark:text-neutral-400">At risk</span>
+                <span className="font-mono font-semibold text-[#B45309] dark:text-[#FBBF24] tabular-nums">
+                  {analytics.atRiskSlaCount}
+                </span>
               </div>
             </div>
           )}
         </article>
       </section>
 
-      <section className="grid gap-5 xl:grid-cols-[1.05fr_0.95fr]">
-        <article className="rounded-xl border border-[#26344B] bg-[#111B2E] p-5 sm:p-6">
-          <div className="mb-5 flex items-center gap-2">
-            <Cpu className="h-5 w-5 text-[#8B5CF6]" />
+      {/* Recent Complaints + Recent Activities */}
+      <section className="grid gap-5 xl:grid-cols-2">
+        <article className="surface-card rounded-xl p-6">
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Ticket className="h-4.5 w-4.5 text-[#C4454F]" />
+              <div>
+                <h2 className="font-display text-[17px] font-bold text-[#252525] dark:text-[#F5F5F5]">
+                  Recent Complaints
+                </h2>
+                <p className="text-[12.5px] text-[#6B7280]">Latest live tickets received</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('tickets')}
+              className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#C4454F] hover:underline cursor-pointer whitespace-nowrap"
+            >
+              View all
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {recentComplaints.length === 0 ? (
+            <EmptyPanel message="No live complaints submitted yet" />
+          ) : (
+            <div className="divide-y divide-[#E5E7EB] dark:divide-[#29292B]">
+              {recentComplaints.map((ticket) => (
+                <button
+                  key={ticket.id}
+                  type="button"
+                  onClick={() => onSelectTicket(ticket.id)}
+                  className="flex w-full items-center justify-between gap-3 py-3 text-left transition-colors hover:bg-[#F4F4F5]/60 dark:hover:bg-[#242427]/60 px-2 -mx-2 rounded-lg cursor-pointer"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 text-[11.5px]">
+                      <span className="font-mono font-semibold text-[#252525] dark:text-[#F5F5F5]">
+                        {ticket.id}
+                      </span>
+                      <span className="text-neutral-300 dark:text-neutral-600">·</span>
+                      <span
+                        className={
+                          ticket.finalUrgency === 'Critical'
+                            ? 'font-semibold text-[#C4454F]'
+                            : 'text-[#6B7280] dark:text-neutral-400'
+                        }
+                      >
+                        {ticket.finalUrgency}
+                      </span>
+                      <span className="text-neutral-300 dark:text-neutral-600">·</span>
+                      <span className="text-[#6B7280] dark:text-neutral-400">{ticket.category}</span>
+                    </div>
+                    <div className="truncate text-[13px] font-medium text-[#252525] dark:text-[#F5F5F5]">
+                      {ticket.title}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right space-y-0.5">
+                    <div className="text-[11.5px] font-medium text-[#252525] dark:text-neutral-300">
+                      {ticket.status}
+                    </div>
+                    <div className="text-[11px] font-mono text-[#6B7280] tabular-nums">
+                      {formatShortDateTime(ticket.createdAt)}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </article>
+
+        <article className="surface-card rounded-xl p-6">
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Activity className="h-4.5 w-4.5 text-[#C4454F]" />
+              <div>
+                <h2 className="font-display text-[17px] font-bold text-[#252525] dark:text-[#F5F5F5]">
+                  Recent Activities
+                </h2>
+                <p className="text-[12.5px] text-[#6B7280]">Latest recorded support events</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('inbox')}
+              className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#C4454F] hover:underline cursor-pointer whitespace-nowrap"
+            >
+              Conversations
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {recentActivities.length === 0 ? (
+            <EmptyPanel message="No recent activity recorded" />
+          ) : (
+            <ol className="divide-y divide-[#E5E7EB] dark:divide-[#29292B]">
+              {recentActivities.map((entry) => (
+                <li key={entry.id}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectTicket(entry.ticketId)}
+                    className="flex w-full items-start justify-between gap-3 py-3 text-left transition-colors hover:bg-[#F4F4F5]/60 dark:hover:bg-[#242427]/60 px-2 -mx-2 rounded-lg cursor-pointer"
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate text-[13px] font-semibold text-[#252525] dark:text-[#F5F5F5]">
+                        {entry.action}
+                      </span>
+                      <span className="mt-0.5 block text-[12px] text-[#6B7280] font-mono">
+                        {entry.ticketId} · {entry.actor}
+                      </span>
+                    </span>
+                    <time
+                      dateTime={entry.timestamp}
+                      className="shrink-0 text-[11.5px] font-mono tabular-nums text-[#6B7280]"
+                    >
+                      {formatShortDateTime(entry.timestamp)}
+                    </time>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+        </article>
+      </section>
+
+      {/* AI Operations */}
+      <section>
+        <article className="surface-card rounded-xl p-6 space-y-5">
+          <div className="flex items-center gap-2.5">
+            <Cpu className="h-4.5 w-4.5 text-[#C4454F]" />
             <div>
-              <h2 className="font-display text-lg font-semibold text-white">AI Operations</h2>
-              <p className="text-sm text-slate-400">Provider readiness and diagnosis activity</p>
+              <h2 className="font-display text-[17px] font-bold text-[#252525] dark:text-[#F5F5F5]">
+                AI Operations
+              </h2>
+              <p className="text-[12.5px] text-[#6B7280]">
+                Provider readiness and diagnosis activity
+              </p>
             </div>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-lg border border-[#26344B] bg-[#0D1424] p-4">
-              <div className="text-sm text-slate-500">Provider</div>
-              <div className="mt-1 font-medium capitalize text-white">
+
+          <div className="grid gap-4 sm:grid-cols-3 border-y border-[#E5E7EB] dark:border-[#29292B] py-4 text-[13px]">
+            <div>
+              <div className="text-[12px] text-[#6B7280]">Provider</div>
+              <div className="mt-1 font-semibold capitalize text-[#252525] dark:text-[#F5F5F5]">
                 {health?.aiProvider ?? 'Unavailable'}
               </div>
             </div>
-            <div className="rounded-lg border border-[#26344B] bg-[#0D1424] p-4">
-              <div className="text-sm text-slate-500">Active model</div>
-              <div className="mt-1 break-all font-mono text-sm text-white">
+            <div>
+              <div className="text-[12px] text-[#6B7280]">Active model</div>
+              <div className="mt-1 break-all font-mono text-[12.5px] text-[#252525] dark:text-[#F5F5F5]">
                 {health?.model ?? 'Unavailable'}
               </div>
             </div>
-            <div className="rounded-lg border border-[#26344B] bg-[#0D1424] p-4 sm:col-span-2">
-              <div className="text-sm text-slate-500">API connection status</div>
-              <div className="mt-1 inline-flex items-center gap-2 font-medium text-white">
-                <span
-                  className={`h-2.5 w-2.5 rounded-full ${
-                    health?.status === 'ok' && health.aiConfigured
-                      ? 'bg-[#22C55E]'
-                      : 'bg-[#F59E0B]'
-                  }`}
-                />
+            <div>
+              <div className="text-[12px] text-[#6B7280]">API configuration status</div>
+              <div
+                className={`mt-1 font-semibold ${
+                  health?.status === 'ok' && health.aiConfigured
+                    ? 'text-[#15803D] dark:text-[#4ADE80]'
+                    : 'text-[#B45309] dark:text-[#FBBF24]'
+                }`}
+              >
                 {health?.status !== 'ok'
                   ? 'Backend unavailable'
                   : health.aiConfigured
                     ? 'Server connected · provider key configured'
                     : 'Provider key not configured'}
               </div>
-              <p className="mt-1 text-sm text-slate-500">
-                Configuration status only; no live provider call is made from the dashboard.
-              </p>
             </div>
           </div>
-          <div className="mt-4 grid grid-cols-3 gap-3">
+
+          <div className="grid grid-cols-3 gap-4">
             {[
               { label: 'Total diagnoses', value: diagnoses?.total },
               { label: 'Successful', value: diagnoses?.successful },
               { label: 'Failed', value: diagnoses?.failed },
             ].map((item) => (
-              <div key={item.label} className="rounded-lg bg-[#17243A] p-3">
-                <div className="text-sm text-slate-400">{item.label}</div>
-                <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-white">
+              <div key={item.label} className="rounded-lg bg-[#F4F4F5] dark:bg-[#242427] p-3.5">
+                <div className="text-[12px] text-[#6B7280]">{item.label}</div>
+                <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#252525] dark:text-[#F5F5F5]">
                   {item.value ?? '—'}
                 </div>
               </div>
             ))}
           </div>
-          <p className="mt-3 text-sm text-slate-500">
+          <p className="text-[12px] text-[#6B7280]">
             Diagnosis counts are measured since this server process started.
           </p>
-        </article>
-
-        <article className="rounded-xl border border-[#26344B] bg-[#111B2E] p-5 sm:p-6">
-          <div className="mb-5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Activity className="h-5 w-5 text-[#22D3EE]" />
-              <div>
-                <h2 className="font-display text-lg font-semibold text-white">Recent Activity</h2>
-                <p className="text-sm text-slate-400">Latest recorded support events</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('tickets')}
-              className="inline-flex items-center gap-1 text-sm font-medium text-[#22D3EE] hover:text-white"
-            >
-              View tickets
-              <ArrowRight className="h-4 w-4" />
-            </button>
-          </div>
-          {recentActivities.length === 0 ? (
-            <EmptyPanel message="No recent activity recorded" />
-          ) : (
-            <ol className="space-y-1">
-              {recentActivities.map((entry, index) => (
-                <li key={entry.id} className="relative">
-                  {index < recentActivities.length - 1 && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute bottom-0 left-[15px] top-9 w-px bg-[#26344B]"
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onSelectTicket(entry.ticketId)}
-                    className="relative flex w-full items-start gap-3 rounded-lg px-2 py-3 text-left transition-colors hover:bg-[#17243A]"
-                  >
-                    <span className="z-10 mt-0.5 rounded-full border border-[#26344B] bg-[#0D1424] p-1.5 text-[#22D3EE]">
-                      <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                        <span className="truncate text-sm font-medium text-slate-200">
-                          {entry.action}
-                        </span>
-                        <time
-                          dateTime={entry.timestamp}
-                          className="shrink-0 text-sm text-slate-500"
-                        >
-                          {formatShortDateTime(entry.timestamp)}
-                        </time>
-                      </span>
-                      <span className="mt-1 block text-sm text-slate-400">
-                        {entry.ticketId} · {entry.actor}
-                      </span>
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ol>
-          )}
         </article>
       </section>
     </main>

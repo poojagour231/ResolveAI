@@ -192,6 +192,11 @@ export interface EscalationHistoryEntry {
   timestamp: string;
 }
 
+export type DuplicateRelationship =
+  | 'confirmed_duplicate'
+  | 'same_order_related'
+  | 'similar_pattern';
+
 export interface DuplicateCandidate {
   ticketId: string;
   title: string;
@@ -200,6 +205,11 @@ export interface DuplicateCandidate {
   similarityScore: number; // 0..1
   matchedTerms: string[];
   sameOrderId: boolean;
+  sameCustomer?: boolean;
+  customerEmailMatch?: boolean;
+  customerNameMatch?: boolean;
+  minutesApart?: number;
+  relationship?: DuplicateRelationship;
   createdAt: string;
   explanation?: string;
 }
@@ -393,6 +403,26 @@ export interface AnalyticsSummary {
   metricDefinitions: Record<string, string>;
   demoCount: number;
   liveCount: number;
+}
+
+export type UserRole = 'Admin' | 'Manager' | 'Agent';
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  createdAt: string;
+}
+
+export interface PublicStats {
+  ticketCount: number;
+  openCount: number;
+  resolvedCount: number;
+  criticalCount: number;
+  escalatedCount: number;
+  knowledgeCount: number;
+  agentCount: number;
 }
 
 export type NavSection =

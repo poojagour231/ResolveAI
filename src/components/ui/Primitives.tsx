@@ -22,13 +22,13 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-4">
+    <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E5E7EB] dark:border-[#29292B] pb-5">
       <div className="space-y-1 min-w-0">
-        <h1 className="text-[22px] sm:text-2xl font-semibold font-display tracking-tight text-slate-900 dark:text-[#F8FAFC]">
+        <h1 className="text-[24px] sm:text-[26px] font-bold font-display tracking-tight text-[#252525] dark:text-[#F5F5F5] leading-tight">
           {title}
         </h1>
         {subtitle && (
-          <p className="text-[13px] text-slate-600 dark:text-[#94A3B8] max-w-3xl leading-relaxed">
+          <p className="text-[13.5px] text-neutral-600 dark:text-neutral-400 max-w-3xl leading-relaxed">
             {subtitle}
           </p>
         )}
@@ -47,15 +47,15 @@ export function Card({
 }) {
   return (
     <div
-      className={`rounded-xl border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] shadow-xs ${className}`}
+      className={`rounded-xl border border-[#E5E7EB] dark:border-[#29292B] bg-white dark:bg-[#171717] shadow-[0_1px_2px_rgba(23,23,23,0.03)] ${className}`}
     >
       {children}
     </div>
   );
 }
 
-type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'success';
-type ButtonSize = 'sm' | 'md';
+type ButtonVariant = 'primary' | 'secondary' | 'dark' | 'ghost' | 'danger' | 'success';
+type ButtonSize = 'sm' | 'md' | 'lg';
 
 export function Button({
   variant = 'primary',
@@ -69,26 +69,29 @@ export function Button({
 }) {
   const variants: Record<ButtonVariant, string> = {
     primary:
-      'bg-[#8B5CF6] hover:bg-[#7C3AED] text-white border border-transparent shadow-xs',
+      'bg-[#E85D68] hover:bg-[#D94C58] text-white border border-transparent shadow-xs',
+    dark:
+      'bg-[#252525] hover:bg-[#333336] dark:bg-[#F5F5F5] dark:hover:bg-white text-white dark:text-[#252525] border border-transparent shadow-xs',
     secondary:
-      'bg-white dark:bg-[#17243A] hover:bg-slate-50 dark:hover:bg-[#1E2E4A] text-slate-800 dark:text-[#F8FAFC] border border-slate-300 dark:border-[#26344B]',
+      'bg-white dark:bg-[#1E1E20] hover:bg-[#F4F4F5] dark:hover:bg-[#262629] text-[#252525] dark:text-[#F5F5F5] border border-[#E5E7EB] dark:border-[#323236]',
     ghost:
-      'bg-transparent hover:bg-slate-100 dark:hover:bg-[#17243A] text-slate-700 dark:text-[#94A3B8] hover:text-slate-900 dark:hover:text-[#F8FAFC] border border-transparent',
+      'bg-transparent hover:bg-[#F4F4F5] dark:hover:bg-[#242427] text-neutral-700 dark:text-neutral-300 hover:text-[#252525] dark:hover:text-white border border-transparent',
     danger:
-      'bg-[#EF4444]/12 hover:bg-[#EF4444]/20 text-[#DC2626] dark:text-[#EF4444] border border-[#EF4444]/35',
+      'bg-[#F07878]/12 hover:bg-[#F07878]/20 text-[#A6323C] dark:text-[#FCA5A5] border border-[#F07878]/35',
     success:
-      'bg-[#22C55E] hover:bg-[#16A34A] text-white border border-transparent shadow-xs',
+      'bg-[#15803D] hover:bg-[#166534] text-white border border-transparent shadow-xs',
   };
 
   const sizes: Record<ButtonSize, string> = {
     sm: 'px-3 py-1.5 text-[13px] rounded-lg',
     md: 'px-4 py-2 text-[13px] rounded-lg',
+    lg: 'px-5 py-2.5 text-[14px] rounded-lg',
   };
 
   return (
     <button
       {...props}
-      className={`inline-flex items-center justify-center gap-2 font-medium transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B5CF6]/60 disabled:opacity-50 disabled:pointer-events-none cursor-pointer ${variants[variant]} ${sizes[size]} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 font-medium transition-all duration-150 whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F07878]/50 disabled:opacity-50 disabled:pointer-events-none cursor-pointer active:translate-y-[0.5px] ${variants[variant]} ${sizes[size]} ${className}`}
     >
       {children}
     </button>
@@ -96,7 +99,7 @@ export function Button({
 }
 
 const inputBase =
-  'w-full rounded-lg border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#080D19] px-3 py-2 text-sm text-slate-900 dark:text-[#F8FAFC] placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:outline-none focus:border-[#8B5CF6] focus:ring-2 focus:ring-[#8B5CF6]/25 disabled:opacity-60';
+  'w-full rounded-lg border border-[#E5E7EB] dark:border-[#323236] bg-[#F9FAFB] dark:bg-[#111113] px-3.5 py-2 text-sm text-[#252525] dark:text-[#F5F5F5] placeholder:text-neutral-400 dark:placeholder:text-neutral-500 transition-colors focus:outline-none focus:bg-white dark:focus:bg-[#171717] focus:border-[#F07878] focus:ring-2 focus:ring-[#F07878]/20 disabled:opacity-60';
 
 export function Input({ className = '', ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={`${inputBase} ${className}`} />;
@@ -126,13 +129,13 @@ export function EmptyState({
 }) {
   return (
     <Card className="p-10 text-center space-y-3">
-      <div className="w-11 h-11 rounded-xl bg-[#8B5CF6]/12 text-[#8B5CF6] flex items-center justify-center mx-auto">
+      <div className="w-11 h-11 rounded-xl bg-[#F4F4F5] dark:bg-[#242427] text-[#E85D68] flex items-center justify-center mx-auto border border-[#E5E7EB] dark:border-[#323236]">
         {icon}
       </div>
-      <div className="text-base font-semibold font-display text-slate-900 dark:text-[#F8FAFC]">
+      <div className="text-base font-semibold font-display text-[#252525] dark:text-[#F5F5F5]">
         {title}
       </div>
-      <p className="text-[13px] text-slate-600 dark:text-[#94A3B8] max-w-md mx-auto leading-relaxed">
+      <p className="text-[13px] text-neutral-600 dark:text-neutral-400 max-w-md mx-auto leading-relaxed">
         {description}
       </p>
       {action && <div className="pt-2 flex justify-center">{action}</div>}
@@ -143,7 +146,7 @@ export function EmptyState({
 export function Skeleton({ className = '' }: { className?: string }) {
   return (
     <div
-      className={`animate-pulse rounded-md bg-slate-200/80 dark:bg-[#17243A] ${className}`}
+      className={`animate-pulse rounded-md bg-[#F4F4F5] dark:bg-[#242427] ${className}`}
       aria-hidden="true"
     />
   );
@@ -151,16 +154,16 @@ export function Skeleton({ className = '' }: { className?: string }) {
 
 export function WorkspaceSkeleton() {
   return (
-    <div className="p-6 space-y-6 max-w-[1600px] mx-auto">
+    <div className="p-6 space-y-6 max-w-[1520px] mx-auto">
       <div className="space-y-2">
         <Skeleton className="h-7 w-64" />
         <Skeleton className="h-4 w-96 max-w-full" />
       </div>
-      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-3.5">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <Card key={i} className="p-4 space-y-2.5">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <Card key={i} className="p-5 space-y-3">
             <Skeleton className="h-3.5 w-24" />
-            <Skeleton className="h-7 w-16" />
+            <Skeleton className="h-8 w-16" />
             <Skeleton className="h-3 w-28" />
           </Card>
         ))}
@@ -168,11 +171,11 @@ export function WorkspaceSkeleton() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <Card className="lg:col-span-7 p-5 space-y-3">
           <Skeleton className="h-5 w-44" />
-          <Skeleton className="h-52 w-full" />
+          <Skeleton className="h-56 w-full" />
         </Card>
         <Card className="lg:col-span-5 p-5 space-y-3">
           <Skeleton className="h-5 w-40" />
-          <Skeleton className="h-52 w-full" />
+          <Skeleton className="h-56 w-full" />
         </Card>
       </div>
     </div>
@@ -213,39 +216,33 @@ export function ConfirmModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[1px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-modal-title"
       onClick={() => !loading && onCancel()}
     >
       <div
-        className="w-full max-w-md rounded-xl border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-5 shadow-2xl space-y-4"
+        className="w-full max-w-md rounded-xl border border-[#E5E7EB] dark:border-[#29292B] bg-white dark:bg-[#171717] p-6 shadow-2xl space-y-5 animate-fade-up"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start gap-3">
-          <div
-            className={`w-9 h-9 rounded-lg shrink-0 flex items-center justify-center ${
-              variant === 'danger'
-                ? 'bg-[#EF4444]/15 text-[#EF4444]'
-                : 'bg-[#8B5CF6]/15 text-[#8B5CF6]'
-            }`}
-          >
+        <div className="flex items-start gap-3.5">
+          <div className="w-9 h-9 rounded-lg shrink-0 flex items-center justify-center bg-[#F07878]/14 text-[#B83B45] dark:text-[#FCA5A5]">
             <AlertTriangle className="w-4.5 h-4.5" />
           </div>
           <div className="space-y-1 min-w-0">
             <h2
               id="confirm-modal-title"
-              className="text-base font-semibold font-display text-slate-900 dark:text-[#F8FAFC]"
+              className="text-base font-semibold font-display text-[#252525] dark:text-[#F5F5F5]"
             >
               {title}
             </h2>
-            <p className="text-[13px] text-slate-600 dark:text-[#94A3B8] leading-relaxed">
+            <p className="text-[13px] text-neutral-600 dark:text-neutral-400 leading-relaxed">
               {description}
             </p>
           </div>
         </div>
-        <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200 dark:border-[#26344B]">
+        <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#E5E7EB] dark:border-[#29292B]">
           <Button variant="secondary" size="sm" onClick={onCancel} disabled={loading}>
             {cancelLabel}
           </Button>
@@ -316,29 +313,29 @@ export function ReasonModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[1px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="reason-modal-title"
       onClick={() => !loading && onCancel()}
     >
       <div
-        className="w-full max-w-md rounded-xl border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-5 shadow-2xl space-y-4"
+        className="w-full max-w-md rounded-xl border border-[#E5E7EB] dark:border-[#29292B] bg-white dark:bg-[#171717] p-6 shadow-2xl space-y-4 animate-fade-up"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="space-y-1">
           <h2
             id="reason-modal-title"
-            className="text-base font-semibold font-display text-slate-900 dark:text-[#F8FAFC]"
+            className="text-base font-semibold font-display text-[#252525] dark:text-[#F5F5F5]"
           >
             {title}
           </h2>
-          <p className="text-[13px] text-slate-600 dark:text-[#94A3B8]">{description}</p>
+          <p className="text-[13px] text-neutral-600 dark:text-neutral-400">{description}</p>
         </div>
 
         <div className="space-y-1.5">
-          <label className="block text-xs font-medium text-slate-700 dark:text-[#F8FAFC]">
-            {label} <span className="text-[#EF4444]">*</span>
+          <label className="block text-xs font-medium text-[#252525] dark:text-[#F5F5F5]">
+            {label} <span className="text-[#E85D68]">*</span>
           </label>
           <Textarea
             rows={3}
@@ -350,10 +347,10 @@ export function ReasonModal({
             }}
             placeholder={placeholder}
           />
-          {err && <p className="text-xs text-[#EF4444]">{err}</p>}
+          {err && <p className="text-xs text-[#B83B45] dark:text-[#FCA5A5]">{err}</p>}
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200 dark:border-[#26344B]">
+        <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#E5E7EB] dark:border-[#29292B]">
           <Button variant="secondary" size="sm" onClick={onCancel} disabled={loading}>
             Cancel
           </Button>
@@ -413,30 +410,30 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {toasts.map((t) => {
           const styles: Record<ToastType, { border: string; icon: ReactNode }> = {
             success: {
-              border: 'border-[#22C55E]/40',
-              icon: <CheckCircle2 className="w-4 h-4 text-[#22C55E] shrink-0 mt-0.5" />,
+              border: 'border-[#15803D]/25 dark:border-[#22C55E]/35',
+              icon: <CheckCircle2 className="w-4 h-4 text-[#15803D] dark:text-[#22C55E] shrink-0 mt-0.5" />,
             },
             error: {
-              border: 'border-[#EF4444]/40',
-              icon: <XCircle className="w-4 h-4 text-[#EF4444] shrink-0 mt-0.5" />,
+              border: 'border-[#F07878]/40',
+              icon: <XCircle className="w-4 h-4 text-[#E85D68] shrink-0 mt-0.5" />,
             },
             info: {
-              border: 'border-[#22D3EE]/40',
-              icon: <Info className="w-4 h-4 text-[#0284C7] dark:text-[#22D3EE] shrink-0 mt-0.5" />,
+              border: 'border-[#E5E7EB] dark:border-[#323236]',
+              icon: <Info className="w-4 h-4 text-[#252525] dark:text-[#F5F5F5] shrink-0 mt-0.5" />,
             },
           };
           return (
             <div
               key={t.id}
-              className={`pointer-events-auto rounded-xl border ${styles[t.type].border} bg-white dark:bg-[#17243A] p-3.5 shadow-xl flex items-start gap-2.5`}
+              className={`pointer-events-auto rounded-xl border ${styles[t.type].border} bg-white dark:bg-[#171717] p-3.5 shadow-[0_12px_28px_-10px_rgba(23,23,23,0.18)] flex items-start gap-2.5 animate-fade-up`}
             >
               {styles[t.type].icon}
               <div className="flex-1 min-w-0">
-                <div className="text-[13px] font-semibold text-slate-900 dark:text-[#F8FAFC]">
+                <div className="text-[13px] font-semibold text-[#252525] dark:text-[#F5F5F5]">
                   {t.title}
                 </div>
                 {t.message && (
-                  <div className="text-xs text-slate-600 dark:text-[#94A3B8] mt-0.5 line-clamp-2">
+                  <div className="text-xs text-neutral-600 dark:text-neutral-400 mt-0.5 line-clamp-2">
                     {t.message}
                   </div>
                 )}
@@ -444,7 +441,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => dismiss(t.id)}
-                className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                className="p-0.5 text-neutral-400 hover:text-[#252525] dark:hover:text-white cursor-pointer"
                 aria-label="Dismiss notification"
               >
                 <X className="w-3.5 h-3.5" />

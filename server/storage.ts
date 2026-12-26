@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import {
   ActivityEntry,
   AgentOption,
+  AuthUser,
   ComplaintRecord,
   EscalationStatus,
   HumanHandoffReport,
@@ -12,9 +13,26 @@ import {
   NotificationItem,
   TICKET_STATUSES,
   TicketStatus,
+  UserRole,
   WorkspaceSettings,
 } from '../src/types';
 import { evaluateSla } from '../src/utils/sla';
+
+export interface StoredUser {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  passwordHash: string;
+  createdAt: string;
+}
+
+export interface StoredSession {
+  tokenHash: string;
+  userId: string;
+  createdAt: string;
+  expiresAt: string;
+}
 
 export interface StoreSchema {
   complaints: ComplaintRecord[];
@@ -24,6 +42,8 @@ export interface StoreSchema {
   knowledgeBase: KnowledgeDoc[];
   settings: WorkspaceSettings;
   nextTicketSeq: number;
+  users: StoredUser[];
+  sessions: StoredSession[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -92,7 +112,7 @@ export const DEFAULT_SETTINGS: WorkspaceSettings = {
     Medium: 240,
     Low: 1440,
   },
-  theme: 'dark',
+  theme: 'light',
 };
 
 const SEED_ISO = '2026-11-01T09:00:00.000Z';
@@ -159,6 +179,8 @@ function createInitialStore(): StoreSchema {
     knowledgeBase: structuredClone(DEFAULT_KNOWLEDGE_BASE),
     settings: structuredClone(DEFAULT_SETTINGS),
     nextTicketSeq: 1001,
+    users: [],
+    sessions: [],
   };
 }
 
@@ -342,6 +364,18 @@ export function loadStore(storePath: string = STORE_PATH): StoreSchema {
         },
       },
       nextTicketSeq: Math.max(1001, persistedNextSequence, highestTicketSequence + 1),
+      users: Array.isArray(parsed.users)
+        ? parsed.users.filter(
+            (u): u is StoredUser =>
+              Boolean(u && typeof u.id === 'string' && typeof u.email === 'string' && typeof u.passwordHash === 'string')
+          )
+        : [],
+      sessions: Array.isArray(parsed.sessions)
+        ? parsed.sessions.filter(
+            (s): s is StoredSession =>
+              Boolean(s && typeof s.tokenHash === 'string' && typeof s.userId === 'string' && typeof s.expiresAt === 'string')
+          )
+        : [],
     };
   } catch (err) {
     console.error('Failed to read existing local store; leaving stored data untouched:', err);
@@ -452,3 +486,89 @@ export function syncSlaBreachNotifications(store: StoreSchema): boolean {
   }
   return changed;
 }
+
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+export function toPublicUser(user: StoredUser): AuthUser {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    createdAt: user.createdAt,
+  };
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${hash}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+export function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function pruneExpiredSessions(store: StoreSchema, nowMs: number = Date.now()): void {
+  store.sessions = store.sessions.filter((s) => {
+    const exp = new Date(s.expiresAt).getTime();
+    return !Number.isNaN(exp) && exp > nowMs;
+  });
+}
+
+export function createSession(store: StoreSchema, userId: string): string {
+  const nowMs = Date.now();
+  pruneExpiredSessions(store, nowMs);
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = hashSessionToken(rawToken);
+  store.sessions.push({
+    tokenHash,
+    userId,
+    createdAt: new Date(nowMs).toISOString(),
+    expiresAt: new Date(nowMs + SESSION_TTL_MS).toISOString(),
+  });
+  return rawToken;
+}
+
+export function findActiveSessionUser(store: StoreSchema, rawToken: string): AuthUser | null {
+  if (!rawToken || rawToken.length < 16) return null;
+  const tokenHash = hashSessionToken(rawToken);
+  const nowMs = Date.now();
+  const session = store.sessions.find((s) => {
+    if (s.tokenHash.length !== tokenHash.length) return false;
+    const match = crypto.timingSafeEqual(
+      Buffer.from(s.tokenHash, 'hex'),
+      Buffer.from(tokenHash, 'hex')
+    );
+    if (!match) return false;
+    const exp = new Date(s.expiresAt).getTime();
+    return !Number.isNaN(exp) && exp > nowMs;
+  });
+  if (!session) return null;
+  const user = store.users.find((u) => u.id === session.userId);
+  return user ? toPublicUser(user) : null;
+}
+
+export function deleteSessionByToken(store: StoreSchema, rawToken: string): boolean {
+  if (!rawToken) return false;
+  const tokenHash = hashSessionToken(rawToken);
+  const before = store.sessions.length;
+  store.sessions = store.sessions.filter((s) => s.tokenHash !== tokenHash);
+  return store.sessions.length !== before;
+}
+

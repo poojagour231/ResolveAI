@@ -1,15 +1,12 @@
-import { FormEvent, useState } from 'react';
+import { ChangeEvent, FormEvent, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
-  BookOpen,
-  CheckCircle2,
-  ClipboardList,
-  HelpCircle,
+  ChevronDown,
   Loader2,
-  ShieldAlert,
+  Paperclip,
+  RefreshCw,
   Sparkles,
-  Wrench,
 } from 'lucide-react';
 import {
   COMPLAINT_CHANNELS,
@@ -17,19 +14,13 @@ import {
   ComplaintRecord,
 } from '../types';
 import { ApiError, api } from '../api/client';
-import {
-  ClassificationBadge,
-  EscalationBadge,
-  StatusBadge,
-  UrgencyBadge,
-} from './StatusVisuals';
 
 interface AnalyzeViewProps {
   currentActor: string;
   aiConfigured: boolean | null;
   activeModel: string;
-  onTicketCreated: (ticket: ComplaintRecord) => void;
-  onOpenTicket: (ticketId: string) => void;
+  onAnalysisComplete: (ticket: ComplaintRecord) => void;
+  onOpenTicket?: (ticketId: string) => void;
 }
 
 const SAMPLE_SCENARIOS: Array<{
@@ -99,11 +90,14 @@ const SAMPLE_SCENARIOS: Array<{
   },
 ];
 
+const FIELD_CLS =
+  'w-full rounded-lg border border-[#E5E7EB] dark:border-[#2E2E32] bg-[#F9FAFB] dark:bg-[#141416] px-3.5 py-2.5 text-[13.5px] text-[#252525] dark:text-[#F5F5F5] placeholder:text-[#9CA3AF] dark:placeholder:text-[#66666B] focus:outline-none focus:bg-white dark:focus:bg-[#141416] focus:border-[#F07878] focus:ring-2 focus:ring-[#F07878]/15 transition-colors';
+
 export function AnalyzeView({
   currentActor,
   aiConfigured,
   activeModel,
-  onTicketCreated,
+  onAnalysisComplete,
   onOpenTicket,
 }: AnalyzeViewProps) {
   const [title, setTitle] = useState('');
@@ -114,14 +108,18 @@ export function AnalyzeView({
   const [orderId, setOrderId] = useState('');
   const [attachmentRef, setAttachmentRef] = useState('');
   const [originalContactAt, setOriginalContactAt] = useState('');
+  const [contextOpen, setContextOpen] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [resultTicket, setResultTicket] = useState<ComplaintRecord | null>(null);
-
-  const [verifyFeedback, setVerifyFeedback] = useState('');
-  const [verifying, setVerifying] = useState(false);
-  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [duplicateConflict, setDuplicateConflict] = useState<{
+    ticketId: string;
+    title: string;
+    sameOrderId: boolean;
+    similarityScore: number;
+    minutesApart?: number;
+    explanation?: string;
+  } | null>(null);
 
   const applySample = (idx: number) => {
     const s = SAMPLE_SCENARIOS[idx];
@@ -133,19 +131,38 @@ export function AnalyzeView({
     setCustomerEmail(s.customerEmail);
     setOrderId(s.orderId);
     setAttachmentRef(s.attachmentRef);
+    setContextOpen(Boolean(s.orderId || s.customerName || s.customerEmail || s.attachmentRef));
     setErrorMsg(null);
+    setDuplicateConflict(null);
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleEvidenceFilePick = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAttachmentRef(file.name);
+    setContextOpen(true);
+  };
+
+  const runAnalysis = async (allowDuplicate = false) => {
+    const trimmedTitle = title.trim();
+    const trimmedDesc = description.trim();
+    if (trimmedTitle.length < 3) {
+      setErrorMsg('Please enter a short complaint title (at least 3 characters).');
+      return;
+    }
+    if (trimmedDesc.length < 10) {
+      setErrorMsg('Please describe the complaint in a bit more detail (at least 10 characters).');
+      return;
+    }
+
     setErrorMsg(null);
-    setVerifyError(null);
+    setDuplicateConflict(null);
     setSubmitting(true);
 
     try {
       const res = await api.analyzeComplaint({
-        title,
-        description,
+        title: trimmedTitle,
+        description: trimmedDesc,
         channel,
         customerName: customerName.trim() || undefined,
         customerEmail: customerEmail.trim() || undefined,
@@ -155,556 +172,435 @@ export function AnalyzeView({
           ? new Date(originalContactAt).toISOString()
           : undefined,
         actor: currentActor,
+        allowDuplicate,
       });
 
-      setResultTicket(res.complaint);
-      onTicketCreated(res.complaint);
+      // Only navigate AFTER the server returns the saved ticket and AI analysis
+      if (res?.complaint?.id) {
+        onAnalysisComplete(res.complaint);
+      } else {
+        setErrorMsg('The server finished processing but did not return a ticket ID. Please retry.');
+      }
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'CONFIRMED_DUPLICATE') {
+        const dup = err.data?.duplicateOf as
+          | {
+              ticketId?: string;
+              title?: string;
+              sameOrderId?: boolean;
+              similarityScore?: number;
+              minutesApart?: number;
+              explanation?: string;
+            }
+          | undefined;
+        if (dup?.ticketId) {
+          setDuplicateConflict({
+            ticketId: dup.ticketId,
+            title: dup.title || 'Existing matching complaint',
+            sameOrderId: Boolean(dup.sameOrderId),
+            similarityScore: typeof dup.similarityScore === 'number' ? dup.similarityScore : 0.99,
+            minutesApart: typeof dup.minutesApart === 'number' ? dup.minutesApart : undefined,
+            explanation: dup.explanation,
+          });
+        } else {
+          setErrorMsg(err.message);
+        }
+        return;
+      }
+      // Preserve every submitted field so the user can retry immediately
       setErrorMsg(
-        err instanceof ApiError ? err.message : 'Unable to complete AI problem diagnosis.'
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to complete AI analysis. Your complaint text is still saved below so you can retry.'
       );
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleResolutionVerify = async (
-    outcome: 'Resolved' | 'Partially Resolved' | 'Unresolved'
-  ) => {
-    if (!resultTicket) return;
-    setVerifying(true);
-    setVerifyError(null);
-    try {
-      const res = await api.verifyResolution(resultTicket.id, {
-        outcome,
-        customerFeedback: verifyFeedback.trim() || undefined,
-        actor: currentActor,
-      });
-      setResultTicket(res.complaint);
-      setVerifyFeedback('');
-      onTicketCreated(res.complaint);
-    } catch (err) {
-      setVerifyError(
-        err instanceof ApiError ? err.message : 'Failed to verify resolution outcome.'
-      );
-    } finally {
-      setVerifying(false);
-    }
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void runAnalysis();
   };
 
+  const currentStep = submitting ? 2 : 1;
+
   return (
-    <div className="p-6 max-w-[1550px] mx-auto space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-lg font-semibold font-display text-slate-900 dark:text-[#F8FAFC]">
-            AI Resolution Center
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-[#94A3B8]">
-            Diagnose customer problems with OpenRouter, ground guidance in the Knowledge Base,
-            verify resolution steps, and coordinate escalation handoffs.
-          </p>
-        </div>
-        <div className="text-xs text-slate-500 dark:text-[#94A3B8] font-mono">
-          Model:{' '}
-          <span className="text-slate-900 dark:text-[#F8FAFC]">
-            {activeModel || 'not configured'}
-          </span>
-          {aiConfigured === false && (
-            <span className="ml-2 text-amber-500">(AI unavailable)</span>
-          )}
-        </div>
+    <div className="p-4 sm:p-6 max-w-4xl mx-auto space-y-6 animate-fade-up">
+      {/* Page Header */}
+      <div className="space-y-1.5">
+        <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-[-0.025em] text-[#252525] dark:text-[#F5F5F5]">
+          New AI Analysis
+        </h1>
+        <p className="text-[13.5px] text-neutral-600 dark:text-neutral-400">
+          Enter a customer complaint below. ResolveAI will analyze what happened, suggest the best
+          solution, create a support ticket, and automatically open the result page.
+        </p>
       </div>
 
+      {/* Clear 3-Step Workflow Guide */}
+      <ol
+        aria-label="Analysis workflow steps"
+        className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs"
+      >
+        {[
+          { num: 1, title: 'Enter Complaint', desc: 'Title, details & optional evidence' },
+          { num: 2, title: 'AI Processing', desc: 'Categorize, check guides & plan fix' },
+          { num: 3, title: 'View Result Page', desc: 'Review solution & take next action' },
+        ].map((step) => {
+          const active = currentStep === step.num;
+          const done = currentStep > step.num;
+          return (
+            <li
+              key={step.num}
+              className={`rounded-xl px-4 py-3 border transition-colors ${
+                active
+                  ? 'border-[#F07878]/45 bg-[#FDF2F2] dark:bg-[#F07878]/12'
+                  : done
+                    ? 'border-[#15803D]/30 bg-[#15803D]/[0.05] dark:bg-[#15803D]/10'
+                    : 'border-[#E5E7EB] dark:border-[#29292B] bg-white dark:bg-[#171717]'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-display font-semibold text-[#252525] dark:text-[#F5F5F5]">
+                <span
+                  className={`font-mono text-[11px] font-bold ${
+                    active
+                      ? 'text-[#C4454F]'
+                      : done
+                        ? 'text-[#15803D] dark:text-[#4ADE80]'
+                        : 'text-neutral-400'
+                  }`}
+                >
+                  0{step.num}
+                </span>
+                <span>{step.title}</span>
+              </div>
+              <div className="mt-0.5 text-[11.5px] text-neutral-500 dark:text-neutral-400">
+                {step.desc}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+
       {aiConfigured === false && (
-        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
-          <strong>OpenRouter is not configured.</strong> AI diagnosis is unavailable until
-          <code className="mx-1 font-mono">OPENROUTER_API_KEY</code> is configured on the server.
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-[#92400E] dark:text-[#FCD34D]"
+        >
+          <strong>AI service is not configured yet.</strong> New AI analysis requires{' '}
+          <code className="font-mono font-semibold">OPENROUTER_API_KEY</code> on the server.
           Existing tickets and workflows remain available.
         </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Intake Form */}
-        <form
-          onSubmit={handleSubmit}
-          className="xl:col-span-5 rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-5 space-y-4"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F8FAFC]">
-              Customer Problem Intake
-            </h2>
+      {/* Main Submission Card */}
+      <form onSubmit={handleSubmit} className="surface-card rounded-xl p-5 sm:p-7 space-y-5">
+        {/* Quick Sample Scenarios */}
+        <div className="space-y-2 pb-4 border-b border-[#E5E7EB] dark:border-[#29292B]">
+          <div className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+            Try a sample complaint (optional)
           </div>
-
-          {/* Quick Scenario Presets */}
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-medium text-slate-500 dark:text-[#94A3B8]">
-              Load Test Scenario
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {SAMPLE_SCENARIOS.map((s, idx) => (
-                <button
-                  key={s.label}
-                  type="button"
-                  onClick={() => applySample(idx)}
-                  className="px-2.5 py-1 rounded border border-slate-200 dark:border-[#26344B] bg-slate-50 dark:bg-[#17243A] hover:border-[#8B5CF6] text-[11px] text-slate-700 dark:text-[#F8FAFC] transition-colors"
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap gap-2">
+            {SAMPLE_SCENARIOS.map((s, idx) => (
+              <button
+                key={s.label}
+                type="button"
+                disabled={submitting}
+                onClick={() => applySample(idx)}
+                className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2E2E32] bg-[#F4F4F5] dark:bg-[#1E1E20] hover:border-[#F07878] hover:text-[#E85D68] text-xs font-medium text-[#252525] dark:text-[#F5F5F5] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+              >
+                {s.label}
+              </button>
+            ))}
           </div>
+        </div>
 
-          {errorMsg && (
-            <div className="rounded-md border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 flex items-start gap-2.5 text-xs text-[#EF4444]">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <div>
-                <div className="font-semibold">AI Diagnosis Failed</div>
-                <div className="mt-0.5">{errorMsg}</div>
+        {/* Clear Error Banner with Retry */}
+        {errorMsg && (
+          <div
+            role="alert"
+            className="rounded-lg border border-[#F07878]/35 bg-[#F07878]/[0.07] p-4 flex flex-wrap items-start justify-between gap-3 text-xs text-[#A6323C] dark:text-[#F87171]"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertCircle className="w-4.5 h-4.5 shrink-0 mt-0.5 text-[#C4454F]" />
+              <div className="space-y-0.5">
+                <div className="font-semibold text-[13px]">Analysis could not be completed</div>
+                <div className="leading-relaxed">{errorMsg}</div>
+                <div className="text-[11.5px] opacity-85 pt-0.5">
+                  Your complaint details are preserved below — you can edit or retry right away.
+                </div>
               </div>
             </div>
-          )}
-
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-slate-700 dark:text-[#F8FAFC]">
-              Complaint Subject / Title <span className="text-[#EF4444]">*</span>
-            </label>
-            <input
-              type="text"
-              required
-              minLength={3}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g., Charged twice for order #NS-91042 after timeout"
-              className="w-full rounded-md border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-[#8B5CF6]"
-            />
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void runAnalysis()}
+              className="px-3 py-1.5 rounded-lg bg-[#E85D68] hover:bg-[#D94C58] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry Analysis
+            </button>
           </div>
+        )}
 
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-slate-700 dark:text-[#F8FAFC]">
-              Full Problem Description <span className="text-[#EF4444]">*</span>
-            </label>
-            <textarea
-              required
-              minLength={10}
-              rows={5}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Paste the customer's exact complaint, observed error messages, what they already tried, and impact..."
-              className="w-full rounded-md border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-[#8B5CF6]"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-slate-600 dark:text-[#94A3B8]">
-                Channel
-              </label>
-              <select
-                value={channel}
-                onChange={(e) => setChannel(e.target.value as ComplaintChannel)}
-                className="w-full rounded-md border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-2.5 py-2 text-xs"
+        {duplicateConflict && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-3 text-xs"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4.5 h-4.5 text-[#9A5B06] dark:text-[#FCD34D] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-semibold text-[13px] text-[#9A5B06] dark:text-[#FCD34D]">
+                  Possible Duplicate Complaint Detected ({duplicateConflict.ticketId})
+                </div>
+                <p className="text-[#252525] dark:text-neutral-200 leading-relaxed">
+                  {duplicateConflict.explanation ||
+                    `This submission closely matches existing ticket ${duplicateConflict.ticketId} (${Math.round(
+                      duplicateConflict.similarityScore * 100
+                    )}% match) from the same customer${duplicateConflict.sameOrderId ? ' and order ID' : ''}.`}
+                </p>
+                <div className="text-neutral-600 dark:text-neutral-400">
+                  Original ticket: <span className="font-medium">{duplicateConflict.title}</span>
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pl-7">
+              {onOpenTicket && (
+                <button
+                  type="button"
+                  onClick={() => onOpenTicket(duplicateConflict.ticketId)}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#E85D68] hover:bg-[#D94C58] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Open {duplicateConflict.ticketId}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void runAnalysis(true)}
+                className="px-3.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#323236] bg-white dark:bg-[#1E1E21] text-[#252525] dark:text-[#F5F5F5] hover:bg-[#F4F4F5] dark:hover:bg-[#262629] text-xs font-medium cursor-pointer whitespace-nowrap"
               >
-                {COMPLAINT_CHANNELS.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
+                Submit as Separate Ticket Anyway
+              </button>
             </div>
-            <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-slate-600 dark:text-[#94A3B8]">
-                Order / Reference ID
-              </label>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="complaint-title"
+            className="block text-[13px] font-semibold text-[#252525] dark:text-[#F5F5F5]"
+          >
+            Complaint title <span className="text-[#C4454F]">*</span>
+          </label>
+          <input
+            id="complaint-title"
+            type="text"
+            required
+            minLength={3}
+            disabled={submitting}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Example: Charged twice for order #NS-91042 after checkout timed out"
+            className={FIELD_CLS}
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="complaint-description"
+            className="block text-[13px] font-semibold text-[#252525] dark:text-[#F5F5F5]"
+          >
+            Full complaint description <span className="text-[#C4454F]">*</span>
+          </label>
+          <textarea
+            id="complaint-description"
+            required
+            minLength={10}
+            rows={5}
+            disabled={submitting}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Paste what the customer reported, any error messages, what they already tried, and how it affects them..."
+            className={FIELD_CLS}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="complaint-channel"
+              className="block text-[13px] font-semibold text-[#252525] dark:text-[#F5F5F5]"
+            >
+              How did the customer contact you?
+            </label>
+            <select
+              id="complaint-channel"
+              disabled={submitting}
+              value={channel}
+              onChange={(e) => setChannel(e.target.value as ComplaintChannel)}
+              className={FIELD_CLS}
+            >
+              {COMPLAINT_CHANNELS.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="complaint-evidence"
+              className="block text-[13px] font-semibold text-[#252525] dark:text-[#F5F5F5]"
+            >
+              Evidence reference (optional)
+            </label>
+            <div className="flex items-center gap-2">
               <input
+                id="complaint-evidence"
                 type="text"
-                value={orderId}
-                onChange={(e) => setOrderId(e.target.value)}
-                placeholder="e.g., NS-91042"
-                className="w-full rounded-md border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-2.5 py-2 text-xs"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-slate-600 dark:text-[#94A3B8]">
-                Customer Name
-              </label>
-              <input
-                type="text"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="e.g., Jordan Vance"
-                className="w-full rounded-md border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-2.5 py-2 text-xs"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-slate-600 dark:text-[#94A3B8]">
-                Customer Email
-              </label>
-              <input
-                type="email"
-                value={customerEmail}
-                onChange={(e) => setCustomerEmail(e.target.value)}
-                placeholder="customer@example.com"
-                className="w-full rounded-md border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-2.5 py-2 text-xs"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-slate-600 dark:text-[#94A3B8]">
-                Attachment Reference
-              </label>
-              <input
-                type="text"
+                disabled={submitting}
                 value={attachmentRef}
                 onChange={(e) => setAttachmentRef(e.target.value)}
                 placeholder="e.g., receipt_screenshot.png"
-                className="w-full rounded-md border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-2.5 py-2 text-xs"
+                className={FIELD_CLS}
               />
-            </div>
-            <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-slate-600 dark:text-[#94A3B8]">
-                Original Contact Time (optional)
+              <label className="shrink-0 inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg border border-[#E5E7EB] dark:border-[#2E2E32] bg-[#F4F4F5] dark:bg-[#1E1E20] hover:border-[#F07878] text-xs font-medium text-[#252525] dark:text-[#F5F5F5] cursor-pointer whitespace-nowrap">
+                <Paperclip className="w-3.5 h-3.5 text-[#C4454F]" />
+                Pick file
+                <input
+                  type="file"
+                  disabled={submitting}
+                  onChange={handleEvidenceFilePick}
+                  className="hidden"
+                />
               </label>
-              <input
-                type="datetime-local"
-                value={originalContactAt}
-                onChange={(e) => setOriginalContactAt(e.target.value)}
-                className="w-full rounded-md border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-2.5 py-2 text-xs"
-              />
             </div>
           </div>
+        </div>
 
+        {/* Collapsible Optional Customer Context */}
+        <div className="rounded-lg border border-[#E5E7EB] dark:border-[#29292B] bg-[#F9FAFB]/70 dark:bg-[#1A1A1D]">
+          <button
+            type="button"
+            onClick={() => setContextOpen((open) => !open)}
+            className="w-full px-4 py-3 flex items-center justify-between text-[13px] font-medium text-[#252525] dark:text-[#F5F5F5] cursor-pointer"
+          >
+            <span>
+              Customer &amp; Order Details (optional)
+              {(orderId || customerName || customerEmail) && (
+                <span className="ml-2 text-xs font-normal text-[#C4454F]">· Added</span>
+              )}
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-neutral-500 transition-transform ${
+                contextOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {contextOpen && (
+            <div className="px-4 pb-4 pt-3 border-t border-[#E5E7EB] dark:border-[#29292B] grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                  Customer name
+                </label>
+                <input
+                  type="text"
+                  disabled={submitting}
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder="e.g., Jordan Vance"
+                  className={FIELD_CLS}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                  Customer email
+                </label>
+                <input
+                  type="email"
+                  disabled={submitting}
+                  value={customerEmail}
+                  onChange={(e) => setCustomerEmail(e.target.value)}
+                  placeholder="customer@example.com"
+                  className={FIELD_CLS}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                  Order or reference ID
+                </label>
+                <input
+                  type="text"
+                  disabled={submitting}
+                  value={orderId}
+                  onChange={(e) => setOrderId(e.target.value)}
+                  placeholder="e.g., NS-91042"
+                  className={FIELD_CLS}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                  Original contact date &amp; time
+                </label>
+                <input
+                  type="datetime-local"
+                  disabled={submitting}
+                  value={originalContactAt}
+                  onChange={(e) => setOriginalContactAt(e.target.value)}
+                  className={FIELD_CLS}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Processing Status Feedback */}
+        {submitting && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-lg bg-[#F4F4F5] dark:bg-[#1E1E20] px-4 py-3.5 flex items-center gap-3 text-[13px] text-[#252525] dark:text-[#F5F5F5]"
+          >
+            <Loader2 className="w-4.5 h-4.5 animate-spin text-[#C4454F] shrink-0" />
+            <div>
+              <div className="font-semibold">Analyzing complaint and creating ticket...</div>
+              <div className="text-xs text-neutral-500 dark:text-neutral-400">
+                Checking Knowledge Base guides, setting priority, and preparing your result page.
+                Please wait a few seconds.
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="text-xs text-neutral-500 dark:text-neutral-400">
+            {activeModel ? `Using ${activeModel}` : 'Server-side AI analysis'}
+          </div>
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-2.5 px-4 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+            className="px-6 py-2.5 rounded-lg bg-[#E85D68] hover:bg-[#D94C58] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
           >
             {submitting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Running OpenRouter complaint diagnosis...
+                Analyzing Complaint...
               </>
             ) : (
               <>
                 <Sparkles className="w-4 h-4" />
-                Diagnose & Generate Resolution Plan
+                Analyze Complaint
+                <ArrowRight className="w-4 h-4" />
               </>
             )}
           </button>
-        </form>
-
-        {/* Diagnosis & Resolution Output */}
-        <div className="xl:col-span-7 space-y-5">
-          {!resultTicket ? (
-            <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-10 text-center space-y-3">
-              <Wrench className="w-8 h-8 text-[#8B5CF6] mx-auto" />
-              <div className="text-sm font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                Problem Diagnosis & Resolution Workspace Ready
-              </div>
-              <p className="text-xs text-slate-500 dark:text-[#94A3B8] max-w-md mx-auto">
-                Submit a customer issue on the left to inspect confirmed facts vs hypotheses,
-                knowledge-grounded troubleshooting steps, solution classification, and interactive
-                resolution verification.
-              </p>
-            </div>
-          ) : (
-            <>
-              {/* Ticket Header Bar */}
-              <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-sm font-semibold text-[#22D3EE]">
-                      {resultTicket.id}
-                    </span>
-                    <UrgencyBadge urgency={resultTicket.finalUrgency} />
-                    <StatusBadge status={resultTicket.status} />
-                    <EscalationBadge status={resultTicket.escalationStatus} />
-                    <ClassificationBadge
-                      classification={resultTicket.resolutionPlan.solutionClassification}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenTicket(resultTicket.id)}
-                    className="text-xs text-[#8B5CF6] hover:underline flex items-center gap-1 font-medium"
-                  >
-                    Open in Inbox <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <h2 className="text-base font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                  {resultTicket.title}
-                </h2>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-200 dark:border-[#26344B] text-xs">
-                  <div>
-                    <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">Category</div>
-                    <div className="font-medium mt-0.5">{resultTicket.category}</div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">Department</div>
-                    <div className="font-medium mt-0.5">{resultTicket.assignedDepartment}</div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                      Suggested Agent
-                    </div>
-                    <div className="font-medium mt-0.5 text-[#22D3EE]">
-                      {resultTicket.suggestedAgent}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                      AI-Generated Confidence Estimate
-                    </div>
-                    <div className="font-mono font-medium mt-0.5">
-                      {Math.round(resultTicket.diagnosis.confidenceEstimate * 100)}%
-                    </div>
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                  <strong>Confidence Limitations:</strong>{' '}
-                  {resultTicket.diagnosis.confidenceLimitations}
-                </p>
-              </div>
-
-              {/* Phase 4: Structured Problem Diagnosis */}
-              <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-5 space-y-4">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                  <ClipboardList className="w-4 h-4 text-[#22D3EE]" />
-                  AI Problem Diagnosis (Facts vs Hypotheses)
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                  <div className="rounded-md bg-slate-50 dark:bg-[#17243A] border border-slate-200 dark:border-[#26344B] p-3 space-y-1.5">
-                    <div className="font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                      Problem Statement
-                    </div>
-                    <p className="text-slate-600 dark:text-[#94A3B8]">
-                      {resultTicket.diagnosis.problemStatement}
-                    </p>
-                    <div className="pt-1 font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                      Customer Intent
-                    </div>
-                    <p className="text-slate-600 dark:text-[#94A3B8]">
-                      {resultTicket.diagnosis.customerIntent}
-                    </p>
-                  </div>
-
-                  <div className="rounded-md bg-slate-50 dark:bg-[#17243A] border border-slate-200 dark:border-[#26344B] p-3 space-y-1.5">
-                    <div className="font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                      Root Cause Hypothesis (Unverified)
-                    </div>
-                    <p className="text-slate-600 dark:text-[#94A3B8]">
-                      {resultTicket.diagnosis.rootCauseHypothesis}
-                    </p>
-                    <div className="pt-1 font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                      Affected Functionality
-                    </div>
-                    <p className="text-slate-600 dark:text-[#94A3B8]">
-                      {resultTicket.diagnosis.affectedFunctionality}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                  <div>
-                    <div className="font-semibold text-[#16A34A] dark:text-[#22C55E] mb-1.5">
-                      Confirmed Facts (From Submission)
-                    </div>
-                    <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-[#94A3B8]">
-                      {resultTicket.diagnosis.confirmedFacts.map((f, i) => (
-                        <li key={i}>{f}</li>
-                      ))}
-                    </ul>
-                  </div>
-                  <div>
-                    <div className="font-semibold text-[#D97706] dark:text-[#F59E0B] mb-1.5">
-                      Possible Causes (Hypotheses)
-                    </div>
-                    <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-[#94A3B8]">
-                      {resultTicket.diagnosis.possibleCauses.map((p, i) => (
-                        <li key={i}>{p}</li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-
-                {(resultTicket.diagnosis.missingInformation.length > 0 ||
-                  resultTicket.diagnosis.diagnosticQuestions.length > 0) && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-200 dark:border-[#26344B] text-xs">
-                    <div>
-                      <div className="font-semibold text-slate-900 dark:text-[#F8FAFC] mb-1">
-                        Missing Verification Details
-                      </div>
-                      {resultTicket.diagnosis.missingInformation.length === 0 ? (
-                        <p className="text-slate-500">None flagged.</p>
-                      ) : (
-                        <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-[#94A3B8]">
-                          {resultTicket.diagnosis.missingInformation.map((m, i) => (
-                            <li key={i}>{m}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                    <div>
-                      <div className="font-semibold text-slate-900 dark:text-[#F8FAFC] mb-1">
-                        Targeted Follow-Up Questions
-                      </div>
-                      {resultTicket.diagnosis.diagnosticQuestions.length === 0 ? (
-                        <p className="text-slate-500">No extra questions needed.</p>
-                      ) : (
-                        <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-[#94A3B8]">
-                          {resultTicket.diagnosis.diagnosticQuestions.map((q, i) => (
-                            <li key={i}>{q}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Phase 5: Resolution Plan & Verification Loop */}
-              <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                    <BookOpen className="w-4 h-4 text-[#8B5CF6]" />
-                    Resolution Plan & Guided Troubleshooting
-                  </div>
-                  {resultTicket.resolutionPlan.policyClarificationNeeded && (
-                    <span className="text-[11px] font-medium text-[#F59E0B]">
-                      Requires Policy / Company Approval Verification
-                    </span>
-                  )}
-                </div>
-
-                {resultTicket.resolutionPlan.citedKnowledgeTitles.length > 0 && (
-                  <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                    Grounded in KB:{' '}
-                    <span className="text-[#22D3EE] font-medium">
-                      {resultTicket.resolutionPlan.citedKnowledgeTitles.join(' · ')}
-                    </span>
-                  </div>
-                )}
-
-                <div className="rounded-md bg-slate-50 dark:bg-[#17243A] border border-slate-200 dark:border-[#26344B] p-3.5 text-xs space-y-1">
-                  <div className="font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                    Customer-Friendly Explanation
-                  </div>
-                  <p className="text-slate-600 dark:text-[#94A3B8] leading-relaxed">
-                    {resultTicket.resolutionPlan.customerFriendlyExplanation}
-                  </p>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                    Step-by-Step Troubleshooting
-                  </div>
-                  <div className="space-y-2">
-                    {resultTicket.resolutionPlan.troubleshootingSteps.map((step) => (
-                      <div
-                        key={step.stepNumber}
-                        className="rounded-md border border-slate-200 dark:border-[#26344B] p-3 text-xs space-y-1"
-                      >
-                        <div className="font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                          <span className="font-mono text-[#8B5CF6] mr-1.5">
-                            Step {step.stepNumber}.
-                          </span>
-                          {step.title}
-                        </div>
-                        <p className="text-slate-600 dark:text-[#94A3B8]">{step.instruction}</p>
-                        <div className="text-[11px] text-[#22D3EE]">
-                          Expected: {step.expectedOutcome}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Resolution Verification Loop */}
-                <div className="pt-4 border-t border-slate-200 dark:border-[#26344B] space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                      <HelpCircle className="w-4 h-4 text-[#22D3EE]" />
-                      {resultTicket.resolutionPlan.verificationPrompt}
-                    </div>
-                    <span className="text-[11px] font-mono text-slate-500">
-                      Status: {resultTicket.resolutionPlan.verificationStatus}
-                    </span>
-                  </div>
-
-                  {verifyError && (
-                    <div className="text-xs text-[#EF4444] bg-[#EF4444]/10 border border-[#EF4444]/30 rounded p-2.5">
-                      {verifyError}
-                    </div>
-                  )}
-
-                  <textarea
-                    rows={2}
-                    value={verifyFeedback}
-                    onChange={(e) => setVerifyFeedback(e.target.value)}
-                    placeholder="Optional customer follow-up feedback (e.g., 'Clock sync worked' or 'Still seeing session expired error on Safari')..."
-                    className="w-full rounded-md border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-xs"
-                  />
-
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={verifying}
-                      onClick={() => void handleResolutionVerify('Resolved')}
-                      className="px-3 py-1.5 rounded-md bg-[#22C55E] hover:bg-[#16A34A] text-white text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Yes, problem resolved
-                    </button>
-                    <button
-                      type="button"
-                      disabled={verifying}
-                      onClick={() => void handleResolutionVerify('Partially Resolved')}
-                      className="px-3 py-1.5 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#D97706] dark:text-[#F59E0B] text-xs font-medium disabled:opacity-50"
-                    >
-                      Partially resolved
-                    </button>
-                    <button
-                      type="button"
-                      disabled={verifying}
-                      onClick={() => void handleResolutionVerify('Unresolved')}
-                      className="px-3 py-1.5 rounded-md border border-[#EF4444]/40 bg-[#EF4444]/15 text-[#EF4444] text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <ShieldAlert className="w-3.5 h-3.5" />
-                      No, problem still exists
-                    </button>
-                    {verifying && (
-                      <span className="inline-flex items-center gap-1.5 text-xs text-slate-400">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8B5CF6]" />
-                        Updating with OpenRouter...
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Human Handoff Dossier */}
-                {resultTicket.resolutionPlan.handoffReport && (
-                  <div className="rounded-md border border-[#EF4444]/35 bg-[#EF4444]/5 p-4 space-y-2 text-xs">
-                    <div className="font-semibold text-[#EF4444]">
-                      Structured Human Support Handoff Report
-                    </div>
-                    <p className="text-slate-600 dark:text-[#94A3B8]">
-                      <strong>AI Diagnosis:</strong>{' '}
-                      {resultTicket.resolutionPlan.handoffReport.aiDiagnosis}
-                    </p>
-                    <p className="text-slate-600 dark:text-[#94A3B8]">
-                      <strong>Recommended Department:</strong>{' '}
-                      {resultTicket.resolutionPlan.handoffReport.recommendedDepartment} ·{' '}
-                      <strong>Next Action:</strong>{' '}
-                      {resultTicket.resolutionPlan.handoffReport.recommendedNextAction}
-                    </p>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
         </div>
-      </div>
+      </form>
     </div>
   );
 }

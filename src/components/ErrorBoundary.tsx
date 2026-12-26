@@ -44,18 +44,18 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   render(): ReactNode {
     if (this.state.hasError) {
       return (
-        <div className="p-8 max-w-lg mx-auto my-8 rounded-lg border border-red-500/30 bg-white dark:bg-[#121826] text-center space-y-3">
-          <AlertTriangle className="w-6 h-6 text-red-500 mx-auto" />
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+        <div className="p-8 max-w-lg mx-auto my-8 rounded-xl border border-[#F07878]/25 bg-white dark:bg-[#171717] text-center space-y-3 shadow-sm">
+          <AlertTriangle className="w-6 h-6 text-[#C4454F] mx-auto" />
+          <h2 className="text-base font-semibold font-display text-[#252525] dark:text-[#F5F5F5]">
             {this.props.fallbackTitle || 'Unable to render this section'}
           </h2>
-          <p className="text-xs text-slate-600 dark:text-slate-400">
+          <p className="text-[13px] text-neutral-600 dark:text-neutral-400">
             {this.state.errorMessage}
           </p>
           <button
             type="button"
             onClick={this.handleRetry}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E85D68] hover:bg-[#D94C58] text-white text-[13px] font-medium transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Retry View</span>

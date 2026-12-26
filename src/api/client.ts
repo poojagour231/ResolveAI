@@ -3,6 +3,7 @@ import {
   AgentAvailability,
   AgentOption,
   AnalyticsSummary,
+  AuthUser,
   ComplaintChannel,
   ComplaintRecord,
   CustomerProfileSummary,
@@ -13,6 +14,7 @@ import {
   KnowledgeCategory,
   KnowledgeDoc,
   NotificationItem,
+  PublicStats,
   TicketStatus,
   UrgencyLevel,
   WorkspaceSettings,
@@ -21,13 +23,64 @@ import {
 export class ApiError extends Error {
   status: number;
   code?: string;
+  data?: Record<string, unknown>;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, data?: Record<string, unknown>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.data = data;
   }
+}
+
+const AUTH_TOKEN_STORAGE_KEY = 'resolveai-session-token';
+
+function readStoredToken(): string | null {
+  try {
+    const val = window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+let inMemoryAuthToken: string | null = typeof window !== 'undefined' ? readStoredToken() : null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryAuthToken = token;
+  try {
+    if (token) {
+      window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function buildHeaders(extra?: HeadersInit, includeJsonContentType: boolean = true): Headers {
+  const headers = new Headers(extra);
+  if (includeJsonContentType && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (!headers.has('Accept')) {
+    headers.set('Accept', 'application/json');
+  }
+  if (inMemoryAuthToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
+  }
+  return headers;
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -43,12 +96,8 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        ...(init?.headers ?? {}),
-      },
       ...init,
+      headers: buildHeaders(init?.headers, true),
       signal: init?.signal ?? controller.signal,
     });
   } catch (err) {
@@ -86,7 +135,11 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
           ? `Server returned an HTML error response (HTTP ${res.status}) instead of JSON.`
           : `Request failed with status ${res.status}`;
     const code = data && typeof data.code === 'string' ? data.code : undefined;
-    throw new ApiError(message, res.status, code);
+    if (res.status === 401 && code === 'UNAUTHORIZED' && !url.includes('/api/auth/')) {
+      setAuthToken(null);
+      unauthorizedHandler?.();
+    }
+    throw new ApiError(message, res.status, code, data ?? undefined);
   }
 
   if (!data) {
@@ -139,6 +192,7 @@ export interface AnalyzeComplaintInput {
   originalContactAt?: string;
   channel: ComplaintChannel;
   actor: string;
+  allowDuplicate?: boolean;
 }
 
 export interface AnalyzeComplaintResponse {
@@ -162,8 +216,65 @@ export interface UpdateComplaintInput {
   actor: string;
 }
 
+export interface AuthStatusResponse {
+  hasUsers: boolean;
+  userCount: number;
+  passwordResetEmailConfigured: boolean;
+}
+
+export interface AuthSessionResponse {
+  token: string;
+  user: AuthUser;
+}
+
 export const api = {
   health: () => requestJson<HealthResponse>('/api/health'),
+
+  getPublicStats: () => requestJson<PublicStats>('/api/public/stats'),
+
+  authStatus: () => requestJson<AuthStatusResponse>('/api/auth/status'),
+
+  register: (payload: { name: string; email: string; password: string }) =>
+    requestJson<AuthSessionResponse>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { email: string; password: string }) =>
+    requestJson<AuthSessionResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  logout: () =>
+    requestJson<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+    }),
+
+  me: () => requestJson<{ user: AuthUser }>('/api/auth/me'),
+
+  downloadCsv: async (url: string, filename: string = 'resolveai-complaints.csv') => {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: buildHeaders({ Accept: 'text/csv' }, false),
+    });
+    if (!res.ok) {
+      if (res.status === 401) {
+        setAuthToken(null);
+        unauthorizedHandler?.();
+      }
+      throw new ApiError(`CSV export failed (HTTP ${res.status}).`, res.status);
+    }
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  },
 
   bootstrap: () => requestJson<BootstrapResponse>('/api/bootstrap'),
 

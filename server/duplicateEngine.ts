@@ -81,6 +81,9 @@ export function findDuplicateCandidates(
     title: string;
     description: string;
     orderId?: string;
+    customerEmail?: string;
+    customerName?: string;
+    createdAt?: string;
   },
   existingComplaints: ComplaintRecord[],
   limit = 4
@@ -89,6 +92,9 @@ export function findDuplicateCandidates(
   const sourceSet = new Set(sourceTokens);
   const sourceBigrams = buildBigrams(sourceTokens);
   const normalizedOrderId = (input.orderId ?? '').trim().toLowerCase();
+  const normalizedEmail = (input.customerEmail ?? '').trim().toLowerCase();
+  const normalizedName = (input.customerName ?? '').trim().toLowerCase();
+  const sourceMs = input.createdAt ? new Date(input.createdAt).getTime() : Date.now();
 
   const matches: DuplicateCandidate[] = [];
 
@@ -108,10 +114,49 @@ export function findDuplicateCandidates(
       existingOrderId.length >= 4 &&
       normalizedOrderId === existingOrderId;
 
-    let score = tokenSim * 0.65 + bigramSim * 0.35;
+    const existingEmail = (existing.customer.email ?? '').trim().toLowerCase();
+    const customerEmailMatch =
+      Boolean(normalizedEmail) && Boolean(existingEmail) && normalizedEmail === existingEmail;
+
+    const existingName = (existing.customer.name ?? '').trim().toLowerCase();
+    const customerNameMatch =
+      Boolean(normalizedName) &&
+      Boolean(existingName) &&
+      normalizedName !== 'anonymous customer' &&
+      existingName !== 'anonymous customer' &&
+      normalizedName === existingName;
+
+    const sameCustomer = customerEmailMatch || customerNameMatch;
+
+    const existingMs = new Date(existing.createdAt).getTime();
+    const minutesApart =
+      Number.isFinite(sourceMs) && Number.isFinite(existingMs)
+        ? Math.round(Math.abs(sourceMs - existingMs) / 60_000)
+        : undefined;
+
+    const rawTextScore = tokenSim * 0.65 + bigramSim * 0.35;
+    let score = rawTextScore;
     if (sameOrderId) {
       score = Math.min(0.99, Math.max(score + 0.35, 0.72));
     }
+    if (sameCustomer && rawTextScore >= 0.6) {
+      score = Math.min(0.99, score + 0.12);
+    }
+
+    // Confirmed duplicate requires the SAME customer plus either same order with strong overlap
+    // or very high complaint text similarity. Similar issues from different customers stay separate.
+    const isConfirmedDuplicate =
+      sameCustomer &&
+      ((sameOrderId && rawTextScore >= 0.45) ||
+        rawTextScore >= 0.8 ||
+        (input.title.trim().toLowerCase() === existing.title.trim().toLowerCase() &&
+          input.description.trim().toLowerCase() === existing.description.trim().toLowerCase()));
+
+    const relationship = isConfirmedDuplicate
+      ? 'confirmed_duplicate'
+      : sameOrderId
+        ? 'same_order_related'
+        : 'similar_pattern';
 
     const matchedTerms: string[] = [];
     for (const token of sourceSet) {
@@ -121,6 +166,12 @@ export function findDuplicateCandidates(
     }
 
     if (score >= 0.18 || sameOrderId) {
+      const explanation = isConfirmedDuplicate
+        ? `Matches ${existing.id} from the same customer${sameOrderId ? ` and order #${existing.customer.orderId}` : ''}${minutesApart !== undefined ? ` (${minutesApart}m apart)` : ''}.`
+        : sameOrderId
+          ? `Related to the same order #${existing.customer.orderId} as ${existing.id}.`
+          : `Similar wording to ${existing.id}, but submitted by a different customer — kept as a separate ticket.`;
+
       matches.push({
         ticketId: existing.id,
         title: existing.title,
@@ -129,10 +180,25 @@ export function findDuplicateCandidates(
         similarityScore: Number(score.toFixed(2)),
         matchedTerms,
         sameOrderId,
+        sameCustomer,
+        customerEmailMatch,
+        customerNameMatch,
+        minutesApart,
+        relationship,
         createdAt: existing.createdAt,
+        explanation,
       });
     }
   }
 
-  return matches.sort((a, b) => b.similarityScore - a.similarityScore).slice(0, limit);
+  return matches
+    .sort((a, b) => {
+      const rank = { confirmed_duplicate: 3, same_order_related: 2, similar_pattern: 1 };
+      const rA = rank[a.relationship ?? 'similar_pattern'];
+      const rB = rank[b.relationship ?? 'similar_pattern'];
+      if (rB !== rA) return rB - rA;
+      if (b.similarityScore !== a.similarityScore) return b.similarityScore - a.similarityScore;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    })
+    .slice(0, limit);
 }

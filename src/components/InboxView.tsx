@@ -1,18 +1,26 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
+  ArrowUpRight,
+  Check,
   CheckCircle2,
   ClipboardCopy,
-  FileText,
+  Clock,
+  Info,
   Loader2,
+  Mail,
   MessageSquare,
+  Package,
+  Paperclip,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   Search,
-  ShieldAlert,
+  Send,
   Sparkles,
+  StickyNote,
   UserCheck,
-  Wrench,
+  X,
 } from 'lucide-react';
 import {
   ActivityEntry,
@@ -27,17 +35,19 @@ import {
   WorkspaceSettings,
 } from '../types';
 import { ApiError, api } from '../api/client';
-import { evaluateSla } from '../utils/sla';
+import { evaluateSla, formatDurationLong } from '../utils/sla';
 import {
-  ClassificationBadge,
-  EscalationBadge,
-  SentimentLabel,
-  SlaPill,
-  StatusBadge,
-  UrgencyBadge,
+  ESCALATION_STATUS_DESCRIPTIONS,
+  TICKET_STATUS_DESCRIPTIONS,
+  getEscalationStatusLabel,
+  getOriginalEscalationReason,
+} from '../utils/escalation';
+import {
   formatRelativeTime,
   formatShortDateTime,
 } from './StatusVisuals';
+import { InfoTip } from './ui/InfoTip';
+import { ReasonModal, useToast } from './ui/Primitives';
 
 interface InboxViewProps {
   complaints: ComplaintRecord[];
@@ -48,6 +58,7 @@ interface InboxViewProps {
   selectedTicketId: string | null;
   globalSearch: string;
   onSelectTicket: (ticketId: string) => void;
+  onOpenResultPage?: (ticketId: string) => void;
   onTicketUpdated: (payload: {
     complaint: ComplaintRecord;
     activities: ActivityEntry[];
@@ -56,15 +67,75 @@ interface InboxViewProps {
   onNavigateToAnalyze: () => void;
 }
 
-type InboxTab =
-  | 'summary'
-  | 'diagnosis'
-  | 'resolution'
-  | 'conversation'
-  | 'notes'
-  | 'history';
+type InboxFolder = 'all_open' | 'unassigned' | 'critical_high' | 'escalated' | 'resolved';
+type ThreadTab = 'conversation' | 'notes' | 'history';
 
-type InboxFolder = 'all_open' | 'unassigned' | 'critical_high' | 'escalated' | 'resolved' | 'all';
+const SELECT_CLS =
+  'w-full min-w-0 rounded-lg border border-[#E5E7EB] dark:border-[#2E2E32] bg-white dark:bg-[#141416] px-2.5 py-1.5 text-xs text-[#252525] dark:text-[#F5F5F5] focus:outline-none focus:border-[#F07878] focus:ring-2 focus:ring-[#F07878]/15 transition-colors';
+
+function getLastMessagePreview(c: ComplaintRecord): { text: string; timestamp: string } {
+  const feedback = c.resolutionPlan?.feedbackHistory;
+  if (feedback && feedback.length > 0) {
+    const latest = [...feedback].sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    )[0];
+    return {
+      text: latest.customerFeedback || latest.aiResponseSummary,
+      timestamp: latest.timestamp,
+    };
+  }
+  if (c.customerReplyDraft && c.customerReplyDraft.trim()) {
+    return {
+      text: `Draft: ${c.customerReplyDraft.trim().replace(/\s+/g, ' ')}`,
+      timestamp: c.updatedAt,
+    };
+  }
+  return {
+    text: c.description.trim().replace(/\s+/g, ' '),
+    timestamp: c.originalContactAt || c.createdAt,
+  };
+}
+
+function PriorityText({ urgency }: { urgency: UrgencyLevel }) {
+  const cls: Record<UrgencyLevel, string> = {
+    Critical: 'text-[#A6323C] dark:text-[#FCA5A5] font-medium',
+    High: 'text-[#9A5B06] dark:text-[#FCD34D] font-medium',
+    Medium: 'text-neutral-500 dark:text-neutral-400',
+    Low: 'text-neutral-400 dark:text-neutral-500',
+  };
+  return <span className={`text-[11px] whitespace-nowrap ${cls[urgency]}`}>{urgency}</span>;
+}
+
+function NeutralStatusLabel({ status }: { status: TicketStatus }) {
+  if (status === 'Resolved') {
+    return (
+      <span className="inline-flex items-center rounded-md bg-[#15803D]/10 px-2 py-0.5 text-[11px] font-medium text-[#166534] dark:bg-[#22C55E]/15 dark:text-[#86EFAC] whitespace-nowrap">
+        {status}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center rounded-md bg-[#F4F4F5] dark:bg-[#26262A] px-2 py-0.5 text-[11px] font-medium text-[#525252] dark:text-neutral-300 whitespace-nowrap">
+      {status}
+    </span>
+  );
+}
+
+function EscalationChip({ status }: { status: EscalationStatus }) {
+  if (status === 'None') return null;
+  if (status === 'Resolved') {
+    return (
+      <span className="inline-flex items-center rounded-md bg-[#15803D]/10 px-2 py-0.5 text-[11px] font-medium text-[#166534] dark:bg-[#22C55E]/15 dark:text-[#86EFAC] whitespace-nowrap">
+        Escalation Cleared
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center rounded-md bg-[#F07878]/12 px-2 py-0.5 text-[11px] font-medium text-[#A6323C] dark:bg-[#F07878]/18 dark:text-[#FCA5A5] whitespace-nowrap">
+      {getEscalationStatusLabel(status)}
+    </span>
+  );
+}
 
 export function InboxView({
   complaints,
@@ -75,19 +146,26 @@ export function InboxView({
   selectedTicketId,
   globalSearch,
   onSelectTicket,
+  onOpenResultPage,
   onTicketUpdated,
   onNavigateToAnalyze,
 }: InboxViewProps) {
+  const { pushToast } = useToast();
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
   const [folder, setFolder] = useState<InboxFolder>('all_open');
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('All');
   const [urgencyFilter, setUrgencyFilter] = useState('All');
-  const [activeTab, setActiveTab] = useState<InboxTab>('summary');
+  const [threadTab, setThreadTab] = useState<ThreadTab>('conversation');
+  const [infoOpen, setInfoOpen] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const [draftReply, setDraftReply] = useState('');
+  const [dirtyDraft, setDirtyDraft] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotLoading, setCopilotLoading] = useState(false);
   const [translateLang, setTranslateLang] = useState('Spanish');
   const [copiedDraft, setCopiedDraft] = useState(false);
@@ -95,51 +173,53 @@ export function InboxView({
   const [noteInput, setNoteInput] = useState('');
   const [noteSubmitting, setNoteSubmitting] = useState(false);
 
-  const [verifyFeedback, setVerifyFeedback] = useState('');
-  const [verifying, setVerifying] = useState(false);
-
-  const [similarityLoadingId, setSimilarityLoadingId] = useState<string | null>(null);
-  const [similarityExplanations, setSimilarityExplanations] = useState<Record<string, string>>({});
+  const [clearEscModalOpen, setClearEscModalOpen] = useState(false);
+  const [escalateModalOpen, setEscalateModalOpen] = useState(false);
 
   const effectiveQuery = (search || globalSearch).trim().toLowerCase();
 
   const filteredTickets = useMemo(() => {
-    return complaints.filter((c) => {
-      if (folder === 'all_open' && c.status === 'Resolved') return false;
-      if (folder === 'unassigned' && (c.status === 'Resolved' || c.assignedAgent !== 'Unassigned'))
-        return false;
-      if (
-        folder === 'critical_high' &&
-        (c.status === 'Resolved' ||
-          (c.finalUrgency !== 'Critical' && c.finalUrgency !== 'High'))
-      )
-        return false;
-      if (
-        folder === 'escalated' &&
-        (!c.escalationRequired || c.escalationStatus === 'None' || c.escalationStatus === 'Resolved')
-      )
-        return false;
-      if (folder === 'resolved' && c.status !== 'Resolved') return false;
+    return complaints
+      .filter((c) => {
+        if (folder === 'all_open' && c.status === 'Resolved') return false;
+        if (folder === 'unassigned' && (c.status === 'Resolved' || c.assignedAgent !== 'Unassigned'))
+          return false;
+        if (
+          folder === 'critical_high' &&
+          (c.status === 'Resolved' || (c.finalUrgency !== 'Critical' && c.finalUrgency !== 'High'))
+        )
+          return false;
+        if (
+          folder === 'escalated' &&
+          (!c.escalationRequired ||
+            c.escalationStatus === 'None' ||
+            c.escalationStatus === 'Resolved')
+        )
+          return false;
+        if (folder === 'resolved' && c.status !== 'Resolved') return false;
 
-      if (deptFilter !== 'All' && c.assignedDepartment !== deptFilter) return false;
-      if (urgencyFilter !== 'All' && c.finalUrgency !== urgencyFilter) return false;
+        if (deptFilter !== 'All' && c.assignedDepartment !== deptFilter) return false;
+        if (urgencyFilter !== 'All' && c.finalUrgency !== urgencyFilter) return false;
 
-      if (effectiveQuery) {
-        const hay = [
-          c.id,
-          c.title,
-          c.customer.name,
-          c.customer.email,
-          c.customer.orderId,
-          c.category,
-          c.assignedDepartment,
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(effectiveQuery)) return false;
-      }
-      return true;
-    });
+        if (effectiveQuery) {
+          const hay = [
+            c.id,
+            c.title,
+            c.description,
+            c.customer.name,
+            c.customer.email,
+            c.customer.orderId,
+            c.category,
+            c.assignedDepartment,
+            c.assignedAgent,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(effectiveQuery)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
   }, [complaints, folder, deptFilter, urgencyFilter, effectiveQuery]);
 
   const activeTicket = useMemo(() => {
@@ -147,37 +227,119 @@ export function InboxView({
       const match = complaints.find((c) => c.id === selectedTicketId);
       if (match) return match;
     }
-    return filteredTickets[0] ?? complaints[0] ?? null;
+    return filteredTickets[0] ?? null;
   }, [selectedTicketId, complaints, filteredTickets]);
 
   useEffect(() => {
     if (activeTicket) {
-      setDraftReply(activeTicket.customerReplyDraft);
+      setDraftReply(activeTicket.customerReplyDraft || '');
+      setDirtyDraft(false);
       setActionError(null);
+      setCopilotOpen(false);
     }
   }, [activeTicket?.id, activeTicket?.customerReplyDraft]);
 
-  const ticketActivities = useMemo(
-    () => (activeTicket ? activities.filter((a) => a.ticketId === activeTicket.id) : []),
-    [activities, activeTicket]
-  );
+  useEffect(() => {
+    if (threadTab === 'conversation') {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [activeTicket?.id, threadTab]);
 
-  const ticketNotes = useMemo(
-    () => (activeTicket ? notes.filter((n) => n.ticketId === activeTicket.id) : []),
-    [notes, activeTicket]
-  );
+  const ticketActivities = useMemo(() => {
+    if (!activeTicket) return [];
+    return activities
+      .filter((a) => a.ticketId === activeTicket.id)
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  }, [activities, activeTicket]);
 
-  const handlePatch = async (payload: Parameters<typeof api.updateComplaint>[1]) => {
+  const ticketNotes = useMemo(() => {
+    if (!activeTicket) return [];
+    return notes
+      .filter((n) => n.ticketId === activeTicket.id)
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  }, [notes, activeTicket]);
+
+  const feedbackChronological = useMemo(() => {
+    if (!activeTicket?.resolutionPlan?.feedbackHistory) return [];
+    return [...activeTicket.resolutionPlan.feedbackHistory].sort(
+      (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    );
+  }, [activeTicket]);
+
+  const handlePatch = async (
+    payload: Parameters<typeof api.updateComplaint>[1],
+    successTitle?: string,
+    successMessage?: string
+  ) => {
     if (!activeTicket) return;
     setSaving(true);
     setActionError(null);
     try {
       const res = await api.updateComplaint(activeTicket.id, payload);
       onTicketUpdated(res);
+      if (successTitle) {
+        pushToast({ type: 'success', title: successTitle, message: successMessage });
+      }
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : 'Unable to update ticket.');
+      const message = err instanceof ApiError ? err.message : 'Unable to update conversation.';
+      setActionError(message);
+      pushToast({ type: 'error', title: 'Update failed', message });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveDraft = async (markReviewed?: boolean) => {
+    if (!activeTicket) return;
+    const trimmed = draftReply.trim();
+    if (!trimmed) {
+      setActionError('Please write or generate a reply before saving.');
+      return;
+    }
+    const nextReviewStatus =
+      markReviewed === undefined
+        ? activeTicket.replyDraftStatus
+        : markReviewed
+          ? 'Reviewed'
+          : 'Unreviewed';
+    await handlePatch(
+      {
+        customerReplyDraft: trimmed,
+        replyDraftStatus: nextReviewStatus,
+        actor: currentActor,
+      },
+      markReviewed ? 'Draft saved & marked reviewed' : 'Reply draft saved',
+      'Stored locally for review — external email/SMS sending is not connected.'
+    );
+    setDirtyDraft(false);
+  };
+
+  const handleCopilot = async (
+    mode: 'professional' | 'empathetic' | 'shorter' | 'simplify' | 'translate'
+  ) => {
+    if (!activeTicket) return;
+    setCopilotLoading(true);
+    setActionError(null);
+    try {
+      const res = await api.generateCopilotReply({
+        ticketId: activeTicket.id,
+        mode,
+        targetLanguage: mode === 'translate' ? translateLang : undefined,
+        currentDraft: draftReply,
+      });
+      setDraftReply(res.draft);
+      setDirtyDraft(true);
+      setCopilotOpen(false);
+      pushToast({
+        type: 'info',
+        title: 'AI reply suggestion ready',
+        message: 'Review and edit the reply below before saving or copying.',
+      });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Unable to generate AI reply suggestion.';
+      setActionError(message);
+    } finally {
+      setCopilotLoading(false);
     }
   };
 
@@ -197,6 +359,7 @@ export function InboxView({
         activities: res.activities,
         notes: res.notes,
       });
+      pushToast({ type: 'success', title: 'Internal note added' });
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Unable to save internal note.');
     } finally {
@@ -204,76 +367,12 @@ export function InboxView({
     }
   };
 
-  const handleCopilot = async (
-    mode: 'professional' | 'empathetic' | 'shorter' | 'simplify' | 'translate'
-  ) => {
-    if (!activeTicket) return;
-    setCopilotLoading(true);
-    setActionError(null);
-    try {
-      const res = await api.generateCopilotReply({
-        ticketId: activeTicket.id,
-        mode,
-        targetLanguage: mode === 'translate' ? translateLang : undefined,
-        currentDraft: draftReply,
-      });
-      setDraftReply(res.draft);
-    } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : 'Unable to run Reply Copilot.');
-    } finally {
-      setCopilotLoading(false);
-    }
-  };
-
-  const handleVerifyResolution = async (
-    outcome: 'Resolved' | 'Partially Resolved' | 'Unresolved'
-  ) => {
-    if (!activeTicket) return;
-    setVerifying(true);
-    setActionError(null);
-    try {
-      const res = await api.verifyResolution(activeTicket.id, {
-        outcome,
-        customerFeedback: verifyFeedback.trim() || undefined,
-        actor: currentActor,
-      });
-      setVerifyFeedback('');
-      onTicketUpdated(res);
-    } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : 'Verification update failed.');
-    } finally {
-      setVerifying(false);
-    }
-  };
-
-  const handleGenerateHandoff = async () => {
-    if (!activeTicket) return;
-    setSaving(true);
-    setActionError(null);
-    try {
-      const res = await api.generateHandoffReport(activeTicket.id, currentActor);
-      onTicketUpdated(res);
-    } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : 'Unable to build handoff report.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleExplainSimilarity = async (candidateId: string) => {
-    if (!activeTicket) return;
-    setSimilarityLoadingId(candidateId);
-    try {
-      const res = await api.explainSimilarity(activeTicket.id, candidateId);
-      setSimilarityExplanations((prev) => ({
-        ...prev,
-        [`${activeTicket.id}:${candidateId}`]: res.explanation,
-      }));
-    } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : 'Unable to compare tickets.');
-    } finally {
-      setSimilarityLoadingId(null);
-    }
+  const handleCopyReply = () => {
+    if (!draftReply.trim()) return;
+    void navigator.clipboard?.writeText(draftReply);
+    setCopiedDraft(true);
+    setTimeout(() => setCopiedDraft(false), 1800);
+    pushToast({ type: 'success', title: 'Reply copied to clipboard' });
   };
 
   const folderItems: Array<{ id: InboxFolder; label: string; count: number }> = [
@@ -312,60 +411,80 @@ export function InboxView({
       label: 'Resolved',
       count: complaints.filter((c) => c.status === 'Resolved').length,
     },
-    { id: 'all', label: 'All Tickets', count: complaints.length },
   ];
 
-  const tabs: Array<{ id: InboxTab; label: string }> = [
-    { id: 'summary', label: 'Summary' },
-    { id: 'diagnosis', label: 'AI Diagnosis' },
-    { id: 'resolution', label: 'Resolution Plan' },
-    { id: 'conversation', label: 'Conversation' },
-    { id: 'notes', label: `Internal Notes (${ticketNotes.length})` },
-    { id: 'history', label: 'Activity History' },
-  ];
+  const hasActiveFilters = deptFilter !== 'All' || urgencyFilter !== 'All';
+  const activeSla = activeTicket ? evaluateSla(activeTicket, settings.slaPoliciesMinutes) : null;
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] flex flex-col lg:flex-row overflow-hidden">
-      {/* Left Panel: Queue Views & Filters */}
-      <div className="w-full lg:w-56 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#0D1424] p-3 flex flex-col gap-4 overflow-y-auto">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-slate-900 dark:text-[#F8FAFC]">
-            Inbox Views
-          </span>
+    <div className="min-h-[calc(100vh-3.75rem)] lg:h-[calc(100vh-3.75rem)] flex flex-col lg:flex-row lg:overflow-hidden bg-white dark:bg-[#111113]">
+      {/* LEFT PANEL – Inbox Navigation */}
+      <aside className="w-full lg:w-52 shrink-0 border-b lg:border-b-0 lg:border-r border-[#E5E7EB] dark:border-[#262629] bg-[#F4F4F5]/60 dark:bg-[#141416] p-3.5 flex flex-col gap-4 lg:overflow-y-auto">
+        <div className="flex items-center justify-between px-1">
+          <h1 className="font-display text-sm font-bold tracking-tight text-[#252525] dark:text-[#F5F5F5]">
+            Conversations
+          </h1>
           <button
             type="button"
             onClick={onNavigateToAnalyze}
-            className="p-1 rounded bg-[#8B5CF6] text-white hover:bg-[#7C3AED]"
-            title="New Diagnosis"
+            title="New AI Analysis"
+            aria-label="New AI Analysis"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#E5E7EB] dark:border-[#2E2E32] bg-white dark:bg-[#1E1E21] text-[#252525] dark:text-[#F5F5F5] hover:border-[#F07878] hover:text-[#E85D68] transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="space-y-0.5">
-          {folderItems.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setFolder(f.id)}
-              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs transition-colors ${
-                folder === f.id
-                  ? 'bg-[#8B5CF6]/15 text-[#7C3AED] dark:text-[#A78BFA] font-medium'
-                  : 'text-slate-600 dark:text-[#94A3B8] hover:bg-slate-100 dark:hover:bg-[#17243A]'
-              }`}
-            >
-              <span>{f.label}</span>
-              <span className="font-mono text-[11px] tabular-nums">{f.count}</span>
-            </button>
-          ))}
-        </div>
+        <nav
+          aria-label="Inbox views"
+          className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 gap-1"
+        >
+          {folderItems.map((f) => {
+            const active = folder === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFolder(f.id)}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-white dark:bg-[#1F1F22] text-[#252525] dark:text-white font-semibold border border-[#E5E7EB] dark:border-[#2E2E32] shadow-[inset_2px_0_0_#F07878]'
+                    : 'border border-transparent text-neutral-600 dark:text-neutral-400 hover:bg-white/70 dark:hover:bg-[#1C1C1F] hover:text-[#252525] dark:hover:text-white'
+                }`}
+              >
+                <span className="truncate">{f.label}</span>
+                <span className="rounded bg-[#E5E7EB]/70 dark:bg-[#2A2A2E] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-neutral-600 dark:text-neutral-300">
+                  {f.count}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
 
-        <div className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-[#26344B]">
-          <div className="text-[11px] font-medium text-slate-500 dark:text-[#94A3B8]">Filters</div>
+        {/* Compact Filters */}
+        <div className="space-y-2 pt-3 border-t border-[#E5E7EB] dark:border-[#262629]">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-medium uppercase tracking-[0.05em] text-neutral-500 dark:text-neutral-400">
+              Filters
+            </span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDeptFilter('All');
+                  setUrgencyFilter('All');
+                }}
+                className="text-[11px] text-neutral-500 hover:text-[#252525] dark:hover:text-white underline cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
           <select
             value={deptFilter}
             onChange={(e) => setDeptFilter(e.target.value)}
-            className="w-full rounded border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-2 py-1.5 text-xs"
+            aria-label="Filter by department"
+            className={SELECT_CLS}
           >
             <option value="All">All Departments</option>
             {settings.departments.map((d) => (
@@ -377,9 +496,10 @@ export function InboxView({
           <select
             value={urgencyFilter}
             onChange={(e) => setUrgencyFilter(e.target.value)}
-            className="w-full rounded border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-2 py-1.5 text-xs"
+            aria-label="Filter by priority"
+            className={SELECT_CLS}
           >
-            <option value="All">All Urgencies</option>
+            <option value="All">All Priorities</option>
             {URGENCY_LEVELS.map((u) => (
               <option key={u} value={u}>
                 {u}
@@ -387,886 +507,563 @@ export function InboxView({
             ))}
           </select>
         </div>
-      </div>
+      </aside>
 
-      {/* Center Panel: Ticket Queue */}
-      <div className="w-full lg:w-80 xl:w-96 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] flex flex-col min-h-[260px] lg:min-h-0">
-        <div className="p-3 border-b border-slate-200 dark:border-[#26344B]">
+      {/* MIDDLE PANEL – Conversation List */}
+      <section className="w-full lg:w-80 xl:w-[340px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E5E7EB] dark:border-[#262629] bg-white dark:bg-[#171719] flex flex-col max-h-[320px] lg:max-h-none">
+        <div className="p-3 border-b border-[#E5E7EB] dark:border-[#262629]">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter inbox queue..."
-              className="w-full rounded-md border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] pl-8 pr-3 py-1.5 text-xs"
+              placeholder="Search conversations..."
+              aria-label="Search conversations"
+              className="w-full rounded-lg border border-[#E5E7EB] dark:border-[#2E2E32] bg-[#F4F4F5] dark:bg-[#1E1E21] pl-9 pr-3 py-2 text-xs text-[#252525] dark:text-[#F5F5F5] placeholder:text-neutral-400 focus:outline-none focus:bg-white dark:focus:bg-[#141416] focus:border-[#F07878] transition-colors"
             />
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-200 dark:divide-[#26344B]">
+        <div className="flex-1 overflow-y-auto divide-y divide-[#E5E7EB]/80 dark:divide-[#262629]">
           {filteredTickets.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500">
-              No tickets match this inbox view.
+            <div className="p-8 text-center space-y-2">
+              <MessageSquare className="w-5 h-5 text-neutral-300 dark:text-neutral-600 mx-auto" />
+              <div className="text-xs font-medium text-neutral-600 dark:text-neutral-300">
+                No conversations found
+              </div>
+              <p className="text-[11.5px] text-neutral-400">
+                Try switching inbox views or clearing your search filter.
+              </p>
             </div>
           ) : (
             filteredTickets.map((c) => {
               const selected = activeTicket?.id === c.id;
-              const sla = evaluateSla(c, settings.slaPoliciesMinutes);
+              const preview = getLastMessagePreview(c);
+              const isNew = c.status === 'New';
+              const isEscalated =
+                c.escalationRequired &&
+                c.escalationStatus !== 'None' &&
+                c.escalationStatus !== 'Resolved';
+
               return (
                 <button
                   key={c.id}
                   type="button"
                   onClick={() => onSelectTicket(c.id)}
-                  className={`w-full text-left p-3.5 space-y-1.5 transition-colors ${
+                  className={`w-full text-left px-4 py-3.5 space-y-1 transition-colors cursor-pointer ${
                     selected
-                      ? 'bg-[#8B5CF6]/10'
-                      : 'hover:bg-slate-50 dark:hover:bg-[#17243A]/70'
+                      ? 'bg-[#F4F4F5] dark:bg-[#202024] shadow-[inset_2.5px_0_0_#F07878]'
+                      : 'hover:bg-[#F4F4F5]/55 dark:hover:bg-[#1D1D20]'
                   }`}
                 >
+                  {/* Row 1: Customer name + timestamp */}
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-[11px] font-semibold text-[#22D3EE]">
-                        {c.id}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {isNew && (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-[#E85D68] shrink-0"
+                          title="New complaint awaiting first triage"
+                          aria-label="New complaint"
+                        />
+                      )}
+                      <span className="truncate text-[13px] font-semibold text-[#252525] dark:text-[#F5F5F5]">
+                        {c.customer.name}
                       </span>
-                      <UrgencyBadge urgency={c.finalUrgency} />
-                      <StatusBadge status={c.status} />
                     </div>
-                    <SlaPill sla={sla} />
-                  </div>
-                  <div className="text-xs font-medium text-slate-900 dark:text-[#F8FAFC] line-clamp-2">
-                    {c.title}
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                    <span className="truncate">
-                      {c.customer.name} · {c.assignedDepartment}
+                    <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-neutral-400">
+                      {formatRelativeTime(preview.timestamp)}
                     </span>
-                    <span className="shrink-0 font-mono">{formatRelativeTime(c.updatedAt)}</span>
                   </div>
-                  {c.escalationStatus !== 'None' && (
-                    <div>
-                      <EscalationBadge status={c.escalationStatus} />
+
+                  {/* Row 2: Ticket ID + short complaint title */}
+                  <div className="flex items-center gap-1.5 min-w-0 text-xs">
+                    <span className="font-mono text-[11px] text-neutral-500 dark:text-neutral-400 shrink-0">
+                      {c.id}
+                    </span>
+                    <span className="text-neutral-300 dark:text-neutral-600">·</span>
+                    <span className="truncate font-medium text-[#252525] dark:text-neutral-200">
+                      {c.title}
+                    </span>
+                  </div>
+
+                  {/* Row 3: Last message preview */}
+                  <p className="text-[11.5px] text-neutral-500 dark:text-neutral-400 line-clamp-1 leading-relaxed">
+                    {preview.text}
+                  </p>
+
+                  {/* Row 4: Assigned agent + Priority + Escalation chip */}
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                      {c.assignedAgent === 'Unassigned' ? 'Unassigned' : c.assignedAgent}
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <PriorityText urgency={c.finalUrgency} />
+                      {isEscalated && (
+                        <span className="rounded bg-[#F07878]/12 px-1.5 py-0.5 text-[10.5px] font-medium text-[#A6323C] dark:text-[#FCA5A5]">
+                          Escalated
+                        </span>
+                      )}
                     </div>
-                  )}
+                  </div>
                 </button>
               );
             })
           )}
         </div>
-      </div>
+      </section>
 
-      {/* Right Panel: Detailed Workspace */}
-      <div className="flex-1 min-w-0 bg-slate-50 dark:bg-[#0B1020] flex flex-col overflow-hidden">
+      {/* RIGHT PANEL – Customer Chat Window + Optional Collapsible Ticket Info */}
+      <section className="flex-1 min-w-0 flex flex-col lg:flex-row lg:overflow-hidden bg-white dark:bg-[#111113]">
         {!activeTicket ? (
-          <div className="flex-1 flex items-center justify-center p-8 text-xs text-slate-500">
-            Select a ticket from the queue to inspect diagnosis, troubleshooting, and controls.
+          <div className="flex-1 flex flex-col items-center justify-center p-10 text-center space-y-2.5">
+            <div className="w-11 h-11 rounded-xl bg-[#F4F4F5] dark:bg-[#1E1E21] text-neutral-400 flex items-center justify-center">
+              <MessageSquare className="w-5 h-5" />
+            </div>
+            <div className="font-display text-base font-semibold text-[#252525] dark:text-[#F5F5F5]">
+              Select a conversation
+            </div>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 max-w-sm">
+              Choose a customer ticket from the list to read their message, review history, and
+              prepare a reply.
+            </p>
           </div>
         ) : (
           <>
-            {/* Ticket Sticky Header & Controls */}
-            <div className="p-4 sm:p-5 lg:px-6 border-b border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-sm font-semibold text-[#22D3EE]">
-                      {activeTicket.id}
-                    </span>
-                    <UrgencyBadge urgency={activeTicket.finalUrgency} />
-                    <SentimentLabel sentiment={activeTicket.sentiment} />
-                    <SlaPill
-                      sla={evaluateSla(activeTicket, settings.slaPoliciesMinutes)}
-                    />
+            {/* MAIN CHAT COLUMN */}
+            <div className="flex-1 min-w-0 flex flex-col lg:overflow-hidden">
+              {/* Calm Header */}
+              <header className="px-4 sm:px-6 py-3.5 border-b border-[#E5E7EB] dark:border-[#262629] bg-white dark:bg-[#141416] space-y-3 shrink-0">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-display text-base sm:text-[17px] font-bold tracking-tight text-[#252525] dark:text-[#F5F5F5] truncate">
+                        {activeTicket.customer.name}
+                      </h2>
+                      <span className="font-mono text-xs text-neutral-500 dark:text-neutral-400">
+                        {activeTicket.id}
+                      </span>
+                      <NeutralStatusLabel status={activeTicket.status} />
+                      <EscalationChip status={activeTicket.escalationStatus} />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                      {activeTicket.customer.email && (
+                        <span className="inline-flex items-center gap-1">
+                          <Mail className="w-3 h-3" />
+                          {activeTicket.customer.email}
+                        </span>
+                      )}
+                      {activeTicket.customer.orderId && (
+                        <span className="inline-flex items-center gap-1 font-mono">
+                          <Package className="w-3 h-3" />
+                          #{activeTicket.customer.orderId}
+                        </span>
+                      )}
+                      <span className="truncate max-w-md">{activeTicket.title}</span>
+                    </div>
                   </div>
-                  <h2 className="text-base font-semibold leading-snug text-slate-900 dark:text-[#F8FAFC]">
-                    {activeTicket.title}
-                  </h2>
-                  <div className="break-words text-xs leading-relaxed text-slate-500 dark:text-[#94A3B8]">
-                    {activeTicket.customer.name}
-                    {activeTicket.customer.email ? ` · ${activeTicket.customer.email}` : ''}
-                    {activeTicket.customer.orderId ? ` · Order #${activeTicket.customer.orderId}` : ''}
-                    {activeTicket.customer.attachmentRef
-                      ? ` · Attachment: ${activeTicket.customer.attachmentRef}`
-                      : ''}
-                  </div>
-                </div>
-                {saving && (
-                  <span className="inline-flex items-center gap-1 text-xs text-[#8B5CF6]">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving...
-                  </span>
-                )}
-              </div>
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div className="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-[#22D3EE]/25 bg-[#22D3EE]/5 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-200">Lifecycle status</div>
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-[#94A3B8]">
-                      Progress through the support workflow
-                    </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {saving && (
+                      <span className="inline-flex items-center gap-1 text-xs text-neutral-500">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Saving
+                      </span>
+                    )}
+                    {onOpenResultPage && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenResultPage(activeTicket.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2E2E32] bg-white dark:bg-[#1E1E21] hover:bg-[#F4F4F5] dark:hover:bg-[#26262A] text-xs font-medium text-[#252525] dark:text-[#F5F5F5] transition-colors cursor-pointer whitespace-nowrap"
+                        title="Open full AI Analysis, root cause, and resolution plan"
+                      >
+                        AI Analysis
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setInfoOpen((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        infoOpen
+                          ? 'border-[#F07878]/50 bg-[#F07878]/10 text-[#A6323C] dark:text-[#FCA5A5]'
+                          : 'border-[#E5E7EB] dark:border-[#2E2E32] bg-white dark:bg-[#1E1E21] text-[#252525] dark:text-[#F5F5F5] hover:bg-[#F4F4F5] dark:hover:bg-[#26262A]'
+                      }`}
+                      aria-expanded={infoOpen}
+                      title="Show or hide ticket details, assignment, status, and SLA"
+                    >
+                      {infoOpen ? (
+                        <PanelRightClose className="w-3.5 h-3.5" />
+                      ) : (
+                        <PanelRightOpen className="w-3.5 h-3.5" />
+                      )}
+                      Ticket Info
+                    </button>
                   </div>
-                  <StatusBadge status={activeTicket.status} />
                 </div>
-                <div className="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-[#8B5CF6]/25 bg-[#8B5CF6]/5 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-200">Escalation status</div>
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-[#94A3B8]">
-                      {activeTicket.escalationStatus === 'None'
-                        ? 'No additional review is active'
-                        : 'Additional priority review is active'}
-                    </p>
-                  </div>
-                  {activeTicket.escalationStatus === 'None' ? (
-                    <span className="shrink-0 rounded border border-slate-500/30 bg-slate-500/10 px-2 py-0.5 text-xs text-slate-400">
-                      None
-                    </span>
-                  ) : (
-                    <EscalationBadge status={activeTicket.escalationStatus} />
-                  )}
+
+                {/* Clean 3-tab Sub-Navigation */}
+                <div className="flex items-center gap-1 border-t border-[#E5E7EB]/80 dark:border-[#262629] pt-2.5">
+                  {(
+                    [
+                      { id: 'conversation', label: 'Conversation', icon: MessageSquare },
+                      {
+                        id: 'notes',
+                        label: `Team Notes (${ticketNotes.length})`,
+                        icon: StickyNote,
+                      },
+                      { id: 'history', label: 'Activity History', icon: Activity },
+                    ] as const
+                  ).map((tab) => {
+                    const Icon = tab.icon;
+                    const active = threadTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setThreadTab(tab.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-[#F4F4F5] dark:bg-[#232327] text-[#252525] dark:text-white font-semibold'
+                            : 'text-neutral-500 dark:text-neutral-400 hover:text-[#252525] dark:hover:text-white hover:bg-[#F4F4F5]/60 dark:hover:bg-[#1D1D20]'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        {tab.label}
+                      </button>
+                    );
+                  })}
                 </div>
-              </div>
+              </header>
 
               {actionError && (
-                <div className="rounded border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[#EF4444]">
-                  {actionError}
+                <div
+                  role="alert"
+                  className="mx-4 sm:mx-6 mt-3 rounded-lg border border-[#F07878]/40 bg-[#F07878]/10 px-3.5 py-2.5 text-xs text-[#A6323C] dark:text-[#FCA5A5] flex items-center justify-between gap-2"
+                >
+                  <span>{actionError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setActionError(null)}
+                    aria-label="Dismiss error"
+                    className="cursor-pointer opacity-75 hover:opacity-100"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
 
-              {/* Quick Assignment & Workflow Controls */}
-              <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-500 dark:text-[#94A3B8]">
-                    Lifecycle Status
-                  </label>
-                  <select
-                    value={activeTicket.status}
-                    onChange={(e) =>
-                      void handlePatch({
-                        status: e.target.value as TicketStatus,
-                        actor: currentActor,
-                      })
-                    }
-                    className="w-full min-w-0 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm dark:border-[#26344B] dark:bg-[#0B1020] dark:text-slate-100"
-                  >
-                    {TICKET_STATUSES.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-500 dark:text-[#94A3B8]">
-                    Escalation Status
-                  </label>
-                  <select
-                    value={activeTicket.escalationStatus}
-                    onChange={(e) =>
-                      void handlePatch({
-                        escalationStatus: e.target.value as EscalationStatus,
-                        escalationRequired: e.target.value !== 'None',
-                        actor: currentActor,
-                      })
-                    }
-                    className="w-full min-w-0 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm dark:border-[#26344B] dark:bg-[#0B1020] dark:text-slate-100"
-                  >
-                    {ESCALATION_STATUSES.map((es) => (
-                      <option key={es} value={es}>
-                        {es}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-500 dark:text-[#94A3B8]">
-                    Priority / Urgency
-                  </label>
-                  <select
-                    value={activeTicket.finalUrgency}
-                    onChange={(e) =>
-                      void handlePatch({
-                        finalUrgency: e.target.value as UrgencyLevel,
-                        priorityChangeReason: 'Adjusted from Inbox workspace',
-                        actor: currentActor,
-                      })
-                    }
-                    className="w-full min-w-0 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm dark:border-[#26344B] dark:bg-[#0B1020] dark:text-slate-100"
-                  >
-                    {URGENCY_LEVELS.map((u) => (
-                      <option key={u} value={u}>
-                        {u}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-500 dark:text-[#94A3B8]">
-                    Department
-                  </label>
-                  <select
-                    title={activeTicket.assignedDepartment}
-                    value={activeTicket.assignedDepartment}
-                    onChange={(e) =>
-                      void handlePatch({
-                        assignedDepartment: e.target.value,
-                        actor: currentActor,
-                      })
-                    }
-                    className="w-full min-w-0 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm dark:border-[#26344B] dark:bg-[#0B1020] dark:text-slate-100"
-                  >
-                    {settings.departments.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-500 dark:text-[#94A3B8]">
-                    Assigned Agent
-                  </label>
-                  <div className="flex min-w-0 gap-2">
-                    <select
-                      title={activeTicket.assignedAgent}
-                      value={activeTicket.assignedAgent}
-                      onChange={(e) =>
-                        void handlePatch({
-                          assignedAgent: e.target.value,
-                          actor: currentActor,
-                        })
-                      }
-                      className="w-full min-w-0 flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm dark:border-[#26344B] dark:bg-[#0B1020] dark:text-slate-100"
-                    >
-                      <option value="Unassigned">Unassigned</option>
-                      {settings.agents.map((ag) => (
-                        <option key={ag.id} value={ag.name}>
-                          {ag.name} ({ag.department.split(' ')[0]})
-                        </option>
-                      ))}
-                    </select>
-                    {activeTicket.assignedAgent === 'Unassigned' &&
-                      activeTicket.suggestedAgent !== 'Unassigned' && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handlePatch({
-                              assignedAgent: activeTicket.suggestedAgent,
-                              actor: currentActor,
-                            })
-                          }
-                          title={`Assign suggested agent: ${activeTicket.suggestedAgent}`}
-                          className="px-2 py-1 rounded bg-[#22D3EE]/15 text-[#0284C7] dark:text-[#22D3EE] border border-[#22D3EE]/35 text-[11px] font-medium shrink-0"
-                        >
-                          <UserCheck className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                  </div>
-                </div>
-              </div>
-
-              <div
-                role="group"
-                aria-label="Ticket detail sections"
-                className="grid grid-cols-2 gap-1.5 border-t border-[#26344B] pt-3 sm:grid-cols-3 2xl:grid-cols-6"
-              >
-                {tabs.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    aria-pressed={activeTab === tab.id}
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`w-full min-w-0 rounded-md px-2 py-2 text-center text-xs font-medium leading-4 transition-colors ${
-                      activeTab === tab.id
-                        ? 'bg-[#8B5CF6] text-white'
-                        : 'text-slate-600 dark:text-[#94A3B8] hover:bg-slate-100 dark:hover:bg-[#17243A]'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Tab Content Area */}
-            <div className="flex-1 overflow-y-auto p-5 lg:p-6 space-y-5">
-              {/* TAB 1: SUMMARY */}
-              {activeTab === 'summary' && (
-                <div className="space-y-5 max-w-4xl">
-                  <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-4 space-y-3">
-                    <div className="text-xs font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                      Original Customer Complaint
-                    </div>
-                    <p className="text-xs text-slate-700 dark:text-[#F8FAFC] whitespace-pre-wrap leading-relaxed">
-                      {activeTicket.description}
-                    </p>
-                    <div className="pt-3 border-t border-slate-200 dark:border-[#26344B] text-xs space-y-1">
-                      <div className="font-semibold text-[#22D3EE]">
-                        Recommended Next Team Action
+              {/* TAB 1: CONVERSATION STREAM + COMPOSER */}
+              {threadTab === 'conversation' && (
+                <div className="flex-1 min-h-0 flex flex-col">
+                  {/* Scrollable Chat History */}
+                  <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-5 bg-[#FAFAFA] dark:bg-[#0F0F11]">
+                    {/* Original Customer Message */}
+                    <div className="flex flex-col items-start gap-1 max-w-2xl">
+                      <div className="flex items-center gap-2 text-[11px] text-neutral-500 dark:text-neutral-400 px-1">
+                        <span className="font-semibold text-[#252525] dark:text-neutral-200">
+                          {activeTicket.customer.name}
+                        </span>
+                        <span>via {activeTicket.channel}</span>
+                        <span>·</span>
+                        <span className="font-mono tabular-nums">
+                          {formatShortDateTime(
+                            activeTicket.originalContactAt || activeTicket.createdAt
+                          )}
+                        </span>
                       </div>
-                      <p className="text-slate-600 dark:text-[#94A3B8]">
-                        {activeTicket.recommendedAction}
-                      </p>
-                      <div className="text-[11px] text-slate-500 pt-1">
-                        <strong>Priority Basis:</strong> {activeTicket.priorityReason}
+                      <div className="rounded-2xl rounded-tl-sm border border-[#E5E7EB] dark:border-[#2A2A2E] bg-white dark:bg-[#19191C] px-4 py-3 text-[13.5px] leading-relaxed text-[#252525] dark:text-neutral-100 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-2">
+                        <div className="font-semibold text-[13px] text-[#252525] dark:text-white">
+                          {activeTicket.title}
+                        </div>
+                        <p className="whitespace-pre-wrap">{activeTicket.description}</p>
+                        {activeTicket.customer.attachmentRef && (
+                          <div className="inline-flex items-center gap-1.5 rounded-md bg-[#F4F4F5] dark:bg-[#242428] px-2.5 py-1 text-[11.5px] text-neutral-600 dark:text-neutral-300">
+                            <Paperclip className="w-3 h-3" />
+                            <span>Referenced attachment: {activeTicket.customer.attachmentRef}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
-                  </div>
 
-                  {/* Separated Lifecycle & SLA Timestamps (Bug 4 fix) */}
-                  <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-4 space-y-3">
-                    <div className="text-xs font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                      Lifecycle & SLA Timestamps
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-                      <div>
-                        <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                          Original Contact Time
+                    {/* Customer Verification Feedback Messages (real persisted records) */}
+                    {feedbackChronological.map((fb) => (
+                      <div key={fb.id} className="space-y-3">
+                        <div className="flex flex-col items-start gap-1 max-w-2xl">
+                          <div className="flex items-center gap-2 text-[11px] text-neutral-500 dark:text-neutral-400 px-1">
+                            <span className="font-semibold text-[#252525] dark:text-neutral-200">
+                              {activeTicket.customer.name}
+                            </span>
+                            <span>follow-up · {fb.outcome}</span>
+                            <span>·</span>
+                            <span className="font-mono tabular-nums">
+                              {formatShortDateTime(fb.timestamp)}
+                            </span>
+                          </div>
+                          <div className="rounded-2xl rounded-tl-sm border border-[#E5E7EB] dark:border-[#2A2A2E] bg-white dark:bg-[#19191C] px-4 py-3 text-[13.5px] leading-relaxed text-[#252525] dark:text-neutral-100">
+                            {fb.customerFeedback}
+                          </div>
                         </div>
-                        <div className="font-mono mt-0.5">
-                          {formatShortDateTime(activeTicket.originalContactAt)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                          Ticket Created
-                        </div>
-                        <div className="font-mono mt-0.5">
-                          {formatShortDateTime(activeTicket.createdAt)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                          SLA Clock Start
-                        </div>
-                        <div className="font-mono mt-0.5">
-                          {formatShortDateTime(activeTicket.slaStartAt)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                          First Response / Review
-                        </div>
-                        <div className="font-mono mt-0.5">
-                          {formatShortDateTime(activeTicket.firstRespondedAt)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                          Last Customer Response
-                        </div>
-                        <div className="font-mono mt-0.5">
-                          {formatShortDateTime(activeTicket.lastCustomerResponseAt)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                          Resolved At
-                        </div>
-                        <div className="font-mono mt-0.5">
-                          {formatShortDateTime(activeTicket.resolvedAt)}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
 
-                  {/* Duplicate / Recurring Candidates */}
-                  {activeTicket.duplicateSuggestions.length > 0 && (
-                    <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-4 space-y-3">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-[#F59E0B]">
-                        <AlertTriangle className="w-4 h-4" />
-                        Related / Potential Duplicate Tickets (Review Suggested)
-                      </div>
-                      <div className="space-y-2">
-                        {activeTicket.duplicateSuggestions.map((dup) => {
-                          const expKey = `${activeTicket.id}:${dup.ticketId}`;
-                          const exp = similarityExplanations[expKey];
-                          return (
-                            <div
-                              key={dup.ticketId}
-                              className="rounded border border-slate-200 dark:border-[#26344B] bg-slate-50 dark:bg-[#17243A] p-3 text-xs space-y-1.5"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => onSelectTicket(dup.ticketId)}
-                                  className="font-mono font-semibold text-[#22D3EE] hover:underline"
-                                >
-                                  {dup.ticketId} · {dup.title}
-                                </button>
-                                <span className="font-mono text-[11px] text-slate-400">
-                                  {Math.round(dup.similarityScore * 100)}% match
-                                  {dup.sameOrderId ? ' · Same Order ID' : ''}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  disabled={similarityLoadingId === dup.ticketId}
-                                  onClick={() => void handleExplainSimilarity(dup.ticketId)}
-                                  className="text-[11px] text-[#8B5CF6] hover:underline flex items-center gap-1"
-                                >
-                                  <Sparkles className="w-3 h-3" />
-                                  {similarityLoadingId === dup.ticketId
-                                    ? 'Comparing with OpenRouter...'
-                                    : 'Compare with OpenRouter AI'}
-                                </button>
-                              </div>
-                              {exp && (
-                                <p className="text-[11px] text-slate-600 dark:text-[#94A3B8] pt-1">
-                                  {exp}
+                        {fb.aiResponseSummary && (
+                          <div className="flex flex-col items-end gap-1 max-w-2xl ml-auto">
+                            <div className="flex items-center gap-2 text-[11px] text-neutral-500 dark:text-neutral-400 px-1">
+                              <span className="font-semibold text-[#252525] dark:text-neutral-200">
+                                Support Update
+                              </span>
+                              <span>·</span>
+                              <span className="font-mono tabular-nums">
+                                {formatShortDateTime(fb.timestamp)}
+                              </span>
+                            </div>
+                            <div className="rounded-2xl rounded-tr-sm bg-[#F4F4F5] dark:bg-[#222226] border border-[#E5E7EB] dark:border-[#2E2E32] px-4 py-3 text-[13px] leading-relaxed text-[#252525] dark:text-neutral-100">
+                              <p>{fb.aiResponseSummary}</p>
+                              {fb.nextAction && (
+                                <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                                  Next action: {fb.nextAction}
                                 </p>
                               )}
                             </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* TAB 2: AI DIAGNOSIS */}
-              {activeTab === 'diagnosis' && (
-                <div className="space-y-4 max-w-4xl">
-                  <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-5 space-y-4 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-sm font-semibold">
-                        <Wrench className="w-4 h-4 text-[#22D3EE]" />
-                        Structured Problem Diagnosis
-                      </div>
-                      <span className="font-mono text-xs text-[#8B5CF6]">
-                        AI-Generated Confidence Estimate:{' '}
-                        {Math.round(activeTicket.diagnosis.confidenceEstimate * 100)}%
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                      <strong>Limitations:</strong> {activeTicket.diagnosis.confidenceLimitations}
-                    </p>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="rounded bg-slate-50 dark:bg-[#17243A] border border-slate-200 dark:border-[#26344B] p-3 space-y-1.5">
-                        <div className="font-semibold">Problem Statement</div>
-                        <p className="text-slate-600 dark:text-[#94A3B8]">
-                          {activeTicket.diagnosis.problemStatement}
-                        </p>
-                        <div className="font-semibold pt-1">Customer Intent</div>
-                        <p className="text-slate-600 dark:text-[#94A3B8]">
-                          {activeTicket.diagnosis.customerIntent}
-                        </p>
-                        <div className="font-semibold pt-1">Affected Functionality</div>
-                        <p className="text-slate-600 dark:text-[#94A3B8]">
-                          {activeTicket.diagnosis.affectedFunctionality}
-                        </p>
-                      </div>
-                      <div className="rounded bg-slate-50 dark:bg-[#17243A] border border-slate-200 dark:border-[#26344B] p-3 space-y-1.5">
-                        <div className="font-semibold">Root Cause Hypothesis (Unverified)</div>
-                        <p className="text-slate-600 dark:text-[#94A3B8]">
-                          {activeTicket.diagnosis.rootCauseHypothesis}
-                        </p>
-                        <div className="font-semibold pt-1">Supporting Evidence</div>
-                        <ul className="list-disc pl-4 text-slate-600 dark:text-[#94A3B8]">
-                          {activeTicket.diagnosis.supportingEvidence.map((e, idx) => (
-                            <li key={idx}>{e}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <div className="font-semibold text-[#16A34A] dark:text-[#22C55E] mb-1">
-                          Confirmed Facts
-                        </div>
-                        <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-[#94A3B8]">
-                          {activeTicket.diagnosis.confirmedFacts.map((f, idx) => (
-                            <li key={idx}>{f}</li>
-                          ))}
-                        </ul>
-                      </div>
-                      <div>
-                        <div className="font-semibold text-[#D97706] dark:text-[#F59E0B] mb-1">
-                          Possible Causes
-                        </div>
-                        <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-[#94A3B8]">
-                          {activeTicket.diagnosis.possibleCauses.map((c, idx) => (
-                            <li key={idx}>{c}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-slate-200 dark:border-[#26344B]">
-                      <div>
-                        <div className="font-semibold mb-1">Missing Information</div>
-                        {activeTicket.diagnosis.missingInformation.length === 0 ? (
-                          <span className="text-slate-500">None flagged.</span>
-                        ) : (
-                          <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-[#94A3B8]">
-                            {activeTicket.diagnosis.missingInformation.map((m, i) => (
-                              <li key={i}>{m}</li>
-                            ))}
-                          </ul>
+                          </div>
                         )}
                       </div>
-                      <div>
-                        <div className="font-semibold mb-1">Diagnostic Questions</div>
-                        {activeTicket.diagnosis.diagnosticQuestions.length === 0 ? (
-                          <span className="text-slate-500">None pending.</span>
-                        ) : (
-                          <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-[#94A3B8]">
-                            {activeTicket.diagnosis.diagnosticQuestions.map((q, i) => (
-                              <li key={i}>{q}</li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                      <div>
-                        <div className="font-semibold mb-1">Investigation Steps</div>
-                        <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-[#94A3B8]">
-                          {activeTicket.diagnosis.recommendedInvestigationSteps.map((s, i) => (
-                            <li key={i}>{s}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    </div>
+                    ))}
 
-                    {activeTicket.diagnosis.contradictions.length > 0 && (
-                      <div className="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-3">
-                        <div className="font-semibold text-[#F59E0B] mb-1">
-                          Contradictions / Conflicts Detected
-                        </div>
-                        <ul className="list-disc pl-4 space-y-0.5 text-slate-700 dark:text-[#F8FAFC]">
-                          {activeTicket.diagnosis.contradictions.map((c, i) => (
-                            <li key={i}>{c}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* TAB 3: RESOLUTION PLAN */}
-              {activeTab === 'resolution' && (
-                <div className="space-y-4 max-w-4xl">
-                  <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-5 space-y-4 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <ClassificationBadge
-                        classification={activeTicket.resolutionPlan.solutionClassification}
-                      />
-                      <span className="font-mono text-slate-500">
-                        Verification: {activeTicket.resolutionPlan.verificationStatus}
-                        {activeTicket.resolutionPlan.resolutionType
-                          ? ` · ${activeTicket.resolutionPlan.resolutionType}`
-                          : ''}
-                      </span>
-                    </div>
-
-                    {activeTicket.resolutionPlan.citedKnowledgeTitles.length > 0 && (
-                      <div className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
-                        Knowledge Base References:{' '}
-                        <span className="text-[#22D3EE]">
-                          {activeTicket.resolutionPlan.citedKnowledgeTitles.join(' · ')}
-                        </span>
-                      </div>
-                    )}
-
-                    <div className="rounded bg-slate-50 dark:bg-[#17243A] border border-slate-200 dark:border-[#26344B] p-3 space-y-1">
-                      <div className="font-semibold">Customer-Friendly Explanation</div>
-                      <p className="text-slate-600 dark:text-[#94A3B8]">
-                        {activeTicket.resolutionPlan.customerFriendlyExplanation}
-                      </p>
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="font-semibold">Troubleshooting Steps</div>
-                      {activeTicket.resolutionPlan.troubleshootingSteps.map((st) => (
-                        <div
-                          key={st.stepNumber}
-                          className="rounded border border-slate-200 dark:border-[#26344B] p-3 space-y-1"
-                        >
-                          <div className="font-semibold">
-                            <span className="font-mono text-[#8B5CF6] mr-1.5">
-                              Step {st.stepNumber}.
-                            </span>
-                            {st.title}
-                          </div>
-                          <p className="text-slate-600 dark:text-[#94A3B8]">{st.instruction}</p>
-                          <div className="text-[11px] text-[#22D3EE]">
-                            Expected: {st.expectedOutcome}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Verification Loop */}
-                    <div className="pt-3 border-t border-slate-200 dark:border-[#26344B] space-y-2.5">
-                      <div className="font-semibold">
-                        {activeTicket.resolutionPlan.verificationPrompt}
-                      </div>
-                      <textarea
-                        rows={2}
-                        value={verifyFeedback}
-                        onChange={(e) => setVerifyFeedback(e.target.value)}
-                        placeholder="Record customer feedback after attempting steps..."
-                        className="w-full rounded border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-xs"
-                      />
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={verifying}
-                          onClick={() => void handleVerifyResolution('Resolved')}
-                          className="px-3 py-1.5 rounded bg-[#22C55E] hover:bg-[#16A34A] text-white font-medium flex items-center gap-1.5 disabled:opacity-50"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Yes, problem resolved
-                        </button>
-                        <button
-                          type="button"
-                          disabled={verifying}
-                          onClick={() => void handleVerifyResolution('Partially Resolved')}
-                          className="px-3 py-1.5 rounded border border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#D97706] dark:text-[#F59E0B] font-medium disabled:opacity-50"
-                        >
-                          Partially resolved
-                        </button>
-                        <button
-                          type="button"
-                          disabled={verifying}
-                          onClick={() => void handleVerifyResolution('Unresolved')}
-                          className="px-3 py-1.5 rounded border border-[#EF4444]/40 bg-[#EF4444]/15 text-[#EF4444] font-medium flex items-center gap-1.5 disabled:opacity-50"
-                        >
-                          <ShieldAlert className="w-3.5 h-3.5" />
-                          No, problem still exists
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleGenerateHandoff()}
-                          className="ml-auto px-3 py-1.5 rounded border border-slate-300 dark:border-[#26344B] hover:bg-slate-100 dark:hover:bg-[#17243A] font-medium flex items-center gap-1.5"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          Refresh Handoff Report
-                        </button>
-                      </div>
-                    </div>
-
-                    {activeTicket.resolutionPlan.handoffReport && (
-                      <div className="rounded border border-[#8B5CF6]/35 bg-[#8B5CF6]/5 p-4 space-y-2">
-                        <div className="font-semibold text-[#8B5CF6]">
-                          Human Support Handoff Dossier
-                        </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-slate-600 dark:text-[#94A3B8]">
-                          <div>
-                            <strong>AI Diagnosis:</strong>{' '}
-                            {activeTicket.resolutionPlan.handoffReport.aiDiagnosis}
-                          </div>
-                          <div>
-                            <strong>Target Team:</strong>{' '}
-                            {activeTicket.resolutionPlan.handoffReport.recommendedDepartment}
-                          </div>
-                          <div>
-                            <strong>Attempted Solutions:</strong>
-                            <ul className="list-disc pl-4 mt-1">
-                              {activeTicket.resolutionPlan.handoffReport.attemptedSolutions.map(
-                                (s, idx) => (
-                                  <li key={idx}>{s}</li>
-                                )
-                              )}
-                            </ul>
-                          </div>
-                          <div>
-                            <strong>Customer Responses & Notes:</strong>
-                            {activeTicket.resolutionPlan.handoffReport.customerResponses.length ===
-                            0 ? (
-                              <div className="mt-1">No follow-up responses logged yet.</div>
+                    {/* Saved Support Reply Draft (Honest delivery state — never simulated as Sent) */}
+                    {activeTicket.customerReplyDraft.trim() && (
+                      <div className="flex flex-col items-end gap-1 max-w-2xl ml-auto">
+                        <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] text-neutral-500 dark:text-neutral-400 px-1">
+                          <span className="font-semibold text-[#252525] dark:text-neutral-200">
+                            {activeTicket.assignedAgent === 'Unassigned'
+                              ? 'Support Team'
+                              : activeTicket.assignedAgent}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
+                              activeTicket.replyDraftStatus === 'Reviewed'
+                                ? 'bg-[#15803D]/10 text-[#166534] dark:text-[#86EFAC]'
+                                : 'bg-amber-500/12 text-[#9A5B06] dark:text-[#FCD34D]'
+                            }`}
+                          >
+                            {activeTicket.replyDraftStatus === 'Reviewed' ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                Reviewed Draft (Not Sent)
+                              </>
                             ) : (
-                              <ul className="list-disc pl-4 mt-1">
-                                {activeTicket.resolutionPlan.handoffReport.customerResponses.map(
-                                  (r, idx) => (
-                                    <li key={idx}>{r}</li>
-                                  )
-                                )}
-                              </ul>
+                              'Draft — Not Sent'
                             )}
-                          </div>
+                          </span>
+                          <span className="font-mono tabular-nums">
+                            {formatShortDateTime(activeTicket.updatedAt)}
+                          </span>
+                        </div>
+                        <div className="rounded-2xl rounded-tr-sm border border-[#E5E7EB] dark:border-[#2E2E32] bg-[#F4F4F5] dark:bg-[#222226] px-4 py-3 text-[13.5px] leading-relaxed text-[#252525] dark:text-neutral-100 whitespace-pre-wrap">
+                          {activeTicket.customerReplyDraft}
                         </div>
                       </div>
                     )}
-                  </div>
-                </div>
-              )}
 
-              {/* TAB 4: CONVERSATION & REPLY COPILOT */}
-              {activeTab === 'conversation' && (
-                <div className="space-y-4 max-w-4xl">
-                  <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-5 space-y-4 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2 text-sm font-semibold">
-                          <MessageSquare className="w-4 h-4 text-[#8B5CF6]" />
-                          Reply Draft Copilot
-                        </div>
-                        <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] mt-0.5">
-                          Drafts are stored locally for agent review. No external email or SMS
-                          sending integration is connected.
-                        </p>
+                    {/* Compact link to full AI Analysis (keeps Conversations uncluttered) */}
+                    {onOpenResultPage && (
+                      <div className="pt-2 flex justify-center">
+                        <button
+                          type="button"
+                          onClick={() => onOpenResultPage(activeTicket.id)}
+                          className="inline-flex items-center gap-1.5 text-[11.5px] text-neutral-500 dark:text-neutral-400 hover:text-[#252525] dark:hover:text-white transition-colors cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-[#F07878]" />
+                          View full AI diagnosis, root cause &amp; resolution steps on Result Page
+                          <ArrowUpRight className="w-3 h-3" />
+                        </button>
                       </div>
-                      <span
-                        className={`px-2 py-0.5 rounded font-mono text-[11px] border ${
-                          activeTicket.replyDraftStatus === 'Reviewed'
-                            ? 'border-[#22C55E]/35 bg-[#22C55E]/15 text-[#22C55E]'
-                            : 'border-[#F59E0B]/35 bg-[#F59E0B]/15 text-[#F59E0B]'
-                        }`}
-                      >
-                        Draft Status: {activeTicket.replyDraftStatus}
+                    )}
+                    <div ref={chatEndRef} />
+                  </div>
+
+                  {/* Clean Message Composer */}
+                  <div className="border-t border-[#E5E7EB] dark:border-[#262629] bg-white dark:bg-[#141416] px-4 sm:px-6 py-3.5 space-y-2.5 shrink-0">
+                    {/* Honest Integration Banner */}
+                    <div className="flex items-start gap-2 rounded-lg bg-[#F4F4F5] dark:bg-[#1E1E21] px-3 py-2 text-[11.5px] text-neutral-600 dark:text-neutral-300">
+                      <Info className="w-3.5 h-3.5 text-neutral-400 shrink-0 mt-0.5" />
+                      <span>
+                        External email/SMS delivery is not connected yet. Replies are saved as
+                        local drafts you can review, edit, and copy — no message is dispatched
+                        outside ResolveAI.
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(
-                        [
-                          { id: 'professional', label: 'Professional' },
-                          { id: 'empathetic', label: 'Empathetic' },
-                          { id: 'shorter', label: 'Shorter' },
-                          { id: 'simplify', label: 'Simplify' },
-                        ] as const
-                      ).map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          disabled={copilotLoading}
-                          onClick={() => void handleCopilot(m.id)}
-                          className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-[#26344B] bg-slate-50 dark:bg-[#17243A] hover:border-[#8B5CF6] text-xs font-medium disabled:opacity-50"
-                        >
-                          {m.label}
-                        </button>
-                      ))}
-                      <div className="flex items-center gap-1 ml-auto">
-                        <select
-                          value={translateLang}
-                          onChange={(e) => setTranslateLang(e.target.value)}
-                          className="rounded border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] px-2 py-1 text-xs"
-                        >
-                          <option value="Spanish">Spanish</option>
-                          <option value="French">French</option>
-                          <option value="German">German</option>
-                          <option value="Japanese">Japanese</option>
-                          <option value="Portuguese">Portuguese</option>
-                        </select>
-                        <button
-                          type="button"
-                          disabled={copilotLoading}
-                          onClick={() => void handleCopilot('translate')}
-                          className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-[#26344B] bg-slate-50 dark:bg-[#17243A] hover:border-[#22D3EE] text-xs font-medium disabled:opacity-50"
-                        >
-                          Translate
-                        </button>
+                    {/* AI Suggested Reply Popover Bar */}
+                    {copilotOpen && (
+                      <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2E2E32] bg-[#FAFAFA] dark:bg-[#1A1A1D] px-3 py-2">
+                        <span className="text-[11px] font-medium text-neutral-500 mr-1">
+                          Rewrite with AI:
+                        </span>
+                        {(
+                          [
+                            { id: 'professional', label: 'Professional' },
+                            { id: 'empathetic', label: 'Empathetic' },
+                            { id: 'shorter', label: 'Shorter' },
+                            { id: 'simplify', label: 'Simplify' },
+                          ] as const
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            disabled={copilotLoading}
+                            onClick={() => void handleCopilot(m.id)}
+                            className="px-2.5 py-1 rounded-md border border-[#E5E7EB] dark:border-[#323236] bg-white dark:bg-[#222226] hover:border-[#F07878] text-[11.5px] font-medium text-[#252525] dark:text-neutral-100 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                        <div className="flex items-center gap-1.5 sm:ml-auto">
+                          <select
+                            value={translateLang}
+                            onChange={(e) => setTranslateLang(e.target.value)}
+                            aria-label="Translation language"
+                            className="rounded-md border border-[#E5E7EB] dark:border-[#323236] bg-white dark:bg-[#222226] px-2 py-1 text-[11.5px] text-[#252525] dark:text-neutral-100"
+                          >
+                            <option value="Spanish">Spanish</option>
+                            <option value="French">French</option>
+                            <option value="German">German</option>
+                            <option value="Japanese">Japanese</option>
+                            <option value="Portuguese">Portuguese</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={copilotLoading}
+                            onClick={() => void handleCopilot('translate')}
+                            className="px-2.5 py-1 rounded-md border border-[#E5E7EB] dark:border-[#323236] bg-white dark:bg-[#222226] hover:border-[#F07878] text-[11.5px] font-medium text-[#252525] dark:text-neutral-100 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Translate
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    )}
 
-                    <textarea
-                      rows={8}
-                      value={draftReply}
-                      onChange={(e) => setDraftReply(e.target.value)}
-                      className="w-full rounded-md border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] p-3 text-xs leading-relaxed"
-                    />
-
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() =>
-                            void handlePatch({
-                              customerReplyDraft: draftReply,
-                              actor: currentActor,
-                            })
-                          }
-                          className="px-3.5 py-1.5 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-medium"
-                        >
-                          Save Draft
-                        </button>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() =>
-                            void handlePatch({
-                              customerReplyDraft: draftReply,
-                              replyDraftStatus:
-                                activeTicket.replyDraftStatus === 'Reviewed'
-                                  ? 'Unreviewed'
-                                  : 'Reviewed',
-                              actor: currentActor,
-                            })
-                          }
-                          className="px-3.5 py-1.5 rounded-md border border-[#22C55E]/40 bg-[#22C55E]/15 text-[#16A34A] dark:text-[#22C55E] font-medium"
-                        >
-                          {activeTicket.replyDraftStatus === 'Reviewed'
-                            ? 'Mark Unreviewed'
-                            : 'Mark as Reviewed'}
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(draftReply);
-                          setCopiedDraft(true);
-                          setTimeout(() => setCopiedDraft(false), 1800);
+                    {/* Composer Box */}
+                    <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E2E32] bg-white dark:bg-[#19191C] focus-within:border-[#F07878] focus-within:ring-2 focus-within:ring-[#F07878]/15 transition-all">
+                      <textarea
+                        rows={3}
+                        value={draftReply}
+                        onChange={(e) => {
+                          setDraftReply(e.target.value);
+                          setDirtyDraft(true);
                         }}
-                        className="px-3 py-1.5 rounded border border-slate-300 dark:border-[#26344B] text-xs flex items-center gap-1.5"
-                      >
-                        <ClipboardCopy className="w-3.5 h-3.5" />
-                        {copiedDraft ? 'Copied' : 'Copy Draft'}
-                      </button>
+                        placeholder="Write your reply to the customer, or click AI Suggested Reply..."
+                        aria-label="Customer reply message"
+                        className="w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[13.5px] leading-relaxed text-[#252525] dark:text-[#F5F5F5] placeholder:text-neutral-400 focus:outline-none"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1 border-t border-[#F4F4F5] dark:border-[#252529]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={copilotLoading}
+                            onClick={() => setCopilotOpen((prev) => !prev)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#252525] dark:text-neutral-200 hover:bg-[#F4F4F5] dark:hover:bg-[#242428] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                            title="Generate or refine an AI reply suggestion to review before saving"
+                          >
+                            {copilotLoading ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E85D68]" />
+                            ) : (
+                              <Sparkles className="w-3.5 h-3.5 text-[#E85D68]" />
+                            )}
+                            {copilotLoading ? 'Generating...' : 'AI Suggested Reply'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleCopyReply}
+                            disabled={!draftReply.trim()}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:bg-[#F4F4F5] dark:hover:bg-[#242428] disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <ClipboardCopy className="w-3.5 h-3.5" />
+                            {copiedDraft ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={saving || !draftReply.trim()}
+                            onClick={() =>
+                              void handleSaveDraft(activeTicket.replyDraftStatus !== 'Reviewed')
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#323236] bg-white dark:bg-[#222226] hover:bg-[#F4F4F5] dark:hover:bg-[#2A2A2F] text-xs font-medium text-[#252525] dark:text-neutral-100 disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-[#166534] dark:text-[#86EFAC]" />
+                            {activeTicket.replyDraftStatus === 'Reviewed'
+                              ? 'Mark Unreviewed'
+                              : 'Save & Review'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={saving || !draftReply.trim()}
+                            onClick={() => void handleSaveDraft()}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#E85D68] hover:bg-[#D94C58] text-white text-xs font-semibold disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap"
+                            title="Save reply draft locally (external email/SMS sending is not connected)"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            {dirtyDraft ? 'Save Draft' : 'Saved Draft'}
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* TAB 5: INTERNAL NOTES */}
-              {activeTab === 'notes' && (
-                <div className="space-y-4 max-w-3xl">
+              {/* TAB 2: INTERNAL TEAM NOTES */}
+              {threadTab === 'notes' && (
+                <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4 bg-[#FAFAFA] dark:bg-[#0F0F11]">
                   <form
                     onSubmit={handleAddNote}
-                    className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-4 space-y-3"
+                    className="max-w-2xl rounded-xl border border-[#E5E7EB] dark:border-[#2A2A2E] bg-white dark:bg-[#19191C] p-4 space-y-3"
                   >
-                    <div className="text-xs font-semibold">Add Internal Team Note</div>
+                    <div className="text-xs font-semibold text-[#252525] dark:text-white">
+                      Internal Team Note
+                    </div>
                     <textarea
                       rows={3}
                       value={noteInput}
                       onChange={(e) => setNoteInput(e.target.value)}
-                      placeholder="Record billing lookup findings, carrier trace IDs, or escalation context..."
-                      className="w-full rounded border border-slate-300 dark:border-[#26344B] bg-slate-50 dark:bg-[#0B1020] p-2.5 text-xs"
+                      placeholder="Add internal findings, order lookups, or handoff notes (customers cannot see these)..."
+                      className="w-full rounded-lg border border-[#E5E7EB] dark:border-[#2E2E32] bg-[#FAFAFA] dark:bg-[#121215] px-3 py-2 text-[13px] text-[#252525] dark:text-neutral-100 placeholder:text-neutral-400 focus:outline-none focus:border-[#F07878]"
                     />
-                    <button
-                      type="submit"
-                      disabled={noteSubmitting || !noteInput.trim()}
-                      className="px-3.5 py-1.5 rounded bg-[#8B5CF6] hover:bg-[#7C3AED] text-white text-xs font-medium disabled:opacity-50"
-                    >
-                      {noteSubmitting ? 'Saving...' : 'Post Internal Note'}
-                    </button>
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={noteSubmitting || !noteInput.trim()}
+                        className="px-4 py-1.5 rounded-lg bg-[#E85D68] hover:bg-[#D94C58] text-white text-xs font-semibold disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        {noteSubmitting ? 'Saving...' : 'Add Note'}
+                      </button>
+                    </div>
                   </form>
 
-                  <div className="space-y-2.5">
+                  <div className="max-w-2xl space-y-2.5">
                     {ticketNotes.length === 0 ? (
-                      <div className="text-xs text-slate-500 py-4 text-center">
-                        No internal notes yet.
+                      <div className="text-xs text-neutral-500 py-8 text-center">
+                        No internal notes yet for {activeTicket.id}.
                       </div>
                     ) : (
                       ticketNotes.map((n) => (
                         <div
                           key={n.id}
-                          className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-3.5 text-xs space-y-1"
+                          className="rounded-xl border border-[#E5E7EB] dark:border-[#2A2A2E] bg-white dark:bg-[#19191C] p-4 space-y-1.5 text-xs"
                         >
-                          <div className="flex items-center justify-between text-[11px] text-slate-500">
-                            <span className="font-semibold text-slate-900 dark:text-[#F8FAFC]">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
+                            <span className="font-semibold text-[#252525] dark:text-neutral-100">
                               {n.author}
                             </span>
-                            <span className="font-mono">{formatShortDateTime(n.timestamp)}</span>
+                            <span className="font-mono tabular-nums">
+                              {formatShortDateTime(n.timestamp)}
+                            </span>
                           </div>
-                          <p className="text-slate-700 dark:text-[#94A3B8] whitespace-pre-wrap">
+                          <p className="text-[#252525] dark:text-neutral-200 whitespace-pre-wrap leading-relaxed">
                             {n.content}
                           </p>
                         </div>
@@ -1276,27 +1073,27 @@ export function InboxView({
                 </div>
               )}
 
-              {/* TAB 6: ACTIVITY HISTORY */}
-              {activeTab === 'history' && (
-                <div className="space-y-4 max-w-4xl">
+              {/* TAB 3: ACTIVITY HISTORY */}
+              {threadTab === 'history' && (
+                <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4 bg-[#FAFAFA] dark:bg-[#0F0F11]">
                   {activeTicket.escalationHistory.length > 0 && (
-                    <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-4 space-y-2.5">
-                      <div className="text-xs font-semibold text-[#EF4444]">
-                        Escalation Audit History
+                    <div className="max-w-2xl rounded-xl border border-[#E5E7EB] dark:border-[#2A2A2E] bg-white dark:bg-[#19191C] p-4 space-y-3">
+                      <div className="text-xs font-semibold text-[#252525] dark:text-white">
+                        Escalation History
                       </div>
-                      <div className="space-y-2 text-xs">
+                      <div className="divide-y divide-[#E5E7EB] dark:divide-[#262629] text-xs">
                         {activeTicket.escalationHistory.map((eh) => (
                           <div
                             key={eh.id}
-                            className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-[#26344B] pb-2 last:border-0 last:pb-0"
+                            className="py-2.5 flex flex-wrap items-start justify-between gap-2"
                           >
-                            <div>
-                              <EscalationBadge status={eh.status} />
-                              <span className="ml-2 text-slate-600 dark:text-[#94A3B8]">
+                            <div className="space-y-1 min-w-0">
+                              <EscalationChip status={eh.status} />
+                              <div className="text-neutral-600 dark:text-neutral-300">
                                 {eh.reason}
-                              </span>
+                              </div>
                             </div>
-                            <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                            <span className="font-mono text-[11px] tabular-nums text-neutral-400 shrink-0">
                               {eh.actor} · {formatShortDateTime(eh.timestamp)}
                             </span>
                           </div>
@@ -1305,32 +1102,33 @@ export function InboxView({
                     </div>
                   )}
 
-                  <div className="rounded-lg border border-slate-200 dark:border-[#26344B] bg-white dark:bg-[#111B2E] p-4 space-y-2.5">
-                    <div className="flex items-center gap-2 text-xs font-semibold">
-                      <Activity className="w-4 h-4 text-[#22D3EE]" />
-                      Ticket Activity Timeline
+                  <div className="max-w-2xl rounded-xl border border-[#E5E7EB] dark:border-[#2A2A2E] bg-white dark:bg-[#19191C] p-4 space-y-3">
+                    <div className="text-xs font-semibold text-[#252525] dark:text-white">
+                      Activity Timeline
                     </div>
                     {ticketActivities.length === 0 ? (
-                      <div className="text-xs text-slate-500">No activity entries recorded.</div>
+                      <div className="text-xs text-neutral-500 py-4 text-center">
+                        No activity recorded yet.
+                      </div>
                     ) : (
-                      <div className="divide-y divide-slate-200 dark:divide-[#26344B] text-xs">
+                      <div className="divide-y divide-[#E5E7EB] dark:divide-[#262629] text-xs">
                         {ticketActivities.map((act) => (
                           <div
                             key={act.id}
-                            className="py-2.5 flex flex-wrap items-center justify-between gap-2"
+                            className="py-2.5 flex flex-wrap items-start justify-between gap-2"
                           >
-                            <div>
-                              <span className="font-medium text-slate-900 dark:text-[#F8FAFC]">
+                            <div className="min-w-0">
+                              <span className="font-medium text-[#252525] dark:text-neutral-100">
                                 {act.action}
                               </span>
                               {act.newValue && (
-                                <span className="ml-2 text-slate-500 dark:text-[#94A3B8]">
+                                <span className="ml-2 text-neutral-500 dark:text-neutral-400">
                                   {act.previousValue ? `${act.previousValue} → ` : ''}
                                   {act.newValue}
                                 </span>
                               )}
                             </div>
-                            <span className="font-mono text-[11px] text-slate-400">
+                            <span className="font-mono text-[11px] tabular-nums text-neutral-400 shrink-0">
                               {act.actor} · {formatShortDateTime(act.timestamp)}
                             </span>
                           </div>
@@ -1341,9 +1139,317 @@ export function InboxView({
                 </div>
               )}
             </div>
+
+            {/* COLLAPSIBLE TICKET INFORMATION PANEL */}
+            {infoOpen && (
+              <aside className="w-full lg:w-72 xl:w-80 shrink-0 border-t lg:border-t-0 lg:border-l border-[#E5E7EB] dark:border-[#262629] bg-white dark:bg-[#141416] p-4 space-y-5 lg:overflow-y-auto">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold text-[#252525] dark:text-white">
+                    Ticket Information
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setInfoOpen(false)}
+                    aria-label="Close ticket information"
+                    className="p-1 rounded-md text-neutral-400 hover:text-[#252525] dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Controls */}
+                <div className="space-y-3.5 text-xs">
+                  <div className="space-y-1">
+                    <label className="font-medium text-neutral-600 dark:text-neutral-300 inline-flex items-center gap-1">
+                      Ticket Status
+                      <InfoTip text={TICKET_STATUS_DESCRIPTIONS[activeTicket.status]} />
+                    </label>
+                    <select
+                      value={activeTicket.status}
+                      onChange={(e) =>
+                        void handlePatch(
+                          { status: e.target.value as TicketStatus, actor: currentActor },
+                          `Status updated to ${e.target.value}`
+                        )
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {TICKET_STATUSES.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-medium text-neutral-600 dark:text-neutral-300 inline-flex items-center gap-1">
+                      Escalation Status
+                      <InfoTip text={ESCALATION_STATUS_DESCRIPTIONS[activeTicket.escalationStatus]} />
+                    </label>
+                    <select
+                      value={activeTicket.escalationStatus}
+                      onChange={(e) => {
+                        const next = e.target.value as EscalationStatus;
+                        if (next === 'Escalated' && activeTicket.escalationStatus === 'None') {
+                          setEscalateModalOpen(true);
+                          return;
+                        }
+                        if (next === 'Resolved' && activeTicket.escalationStatus !== 'Resolved') {
+                          setClearEscModalOpen(true);
+                          return;
+                        }
+                        void handlePatch(
+                          {
+                            escalationStatus: next,
+                            escalationRequired: next !== 'None',
+                            actor: currentActor,
+                          },
+                          `Escalation set to ${getEscalationStatusLabel(next)}`
+                        );
+                      }}
+                      className={SELECT_CLS}
+                    >
+                      {ESCALATION_STATUSES.map((es) => (
+                        <option key={es} value={es}>
+                          {getEscalationStatusLabel(es)}
+                        </option>
+                      ))}
+                    </select>
+                    {(() => {
+                      const origReason = getOriginalEscalationReason(activeTicket);
+                      if (!origReason || activeTicket.escalationStatus === 'None') return null;
+                      return (
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-snug pt-0.5">
+                          Reason: {origReason}
+                        </p>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-medium text-neutral-600 dark:text-neutral-300">
+                      Priority
+                    </label>
+                    <select
+                      value={activeTicket.finalUrgency}
+                      onChange={(e) =>
+                        void handlePatch(
+                          {
+                            finalUrgency: e.target.value as UrgencyLevel,
+                            priorityChangeReason: 'Adjusted from Conversations panel',
+                            actor: currentActor,
+                          },
+                          `Priority changed to ${e.target.value}`
+                        )
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {URGENCY_LEVELS.map((u) => (
+                        <option key={u} value={u}>
+                          {u}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-medium text-neutral-600 dark:text-neutral-300">
+                      Department
+                    </label>
+                    <select
+                      value={activeTicket.assignedDepartment}
+                      onChange={(e) =>
+                        void handlePatch(
+                          { assignedDepartment: e.target.value, actor: currentActor },
+                          `Moved to ${e.target.value}`
+                        )
+                      }
+                      className={SELECT_CLS}
+                    >
+                      {settings.departments.map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-medium text-neutral-600 dark:text-neutral-300">
+                      Assigned Agent
+                    </label>
+                    <div className="flex gap-1.5">
+                      <select
+                        value={activeTicket.assignedAgent}
+                        onChange={(e) =>
+                          void handlePatch(
+                            { assignedAgent: e.target.value, actor: currentActor },
+                            `Assigned to ${e.target.value}`
+                          )
+                        }
+                        className={`${SELECT_CLS} flex-1`}
+                      >
+                        <option value="Unassigned">Unassigned</option>
+                        {settings.agents.map((ag) => (
+                          <option key={ag.id} value={ag.name}>
+                            {ag.name}
+                          </option>
+                        ))}
+                      </select>
+                      {activeTicket.assignedAgent === 'Unassigned' &&
+                        activeTicket.suggestedAgent !== 'Unassigned' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handlePatch(
+                                {
+                                  assignedAgent: activeTicket.suggestedAgent,
+                                  actor: currentActor,
+                                },
+                                `Assigned to ${activeTicket.suggestedAgent}`
+                              )
+                            }
+                            title={`Assign suggested agent: ${activeTicket.suggestedAgent}`}
+                            aria-label={`Assign suggested agent ${activeTicket.suggestedAgent}`}
+                            className="inline-flex items-center justify-center px-2 rounded-lg border border-[#E5E7EB] dark:border-[#2E2E32] bg-[#F4F4F5] dark:bg-[#222226] text-[#252525] dark:text-neutral-200 hover:border-[#F07878] transition-colors shrink-0 cursor-pointer"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* SLA & Metadata Summary */}
+                <div className="border-t border-[#E5E7EB] dark:border-[#262629] pt-4 space-y-2.5 text-xs">
+                  {activeSla && (
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-neutral-500 inline-flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5" />
+                        SLA
+                      </span>
+                      <div className="text-right">
+                        <div
+                          className={`font-mono text-[11.5px] font-medium ${
+                            activeSla.status === 'Breached'
+                              ? 'text-[#A6323C] dark:text-[#FCA5A5]'
+                              : activeSla.status === 'At Risk'
+                                ? 'text-[#9A5B06] dark:text-[#FCD34D]'
+                                : 'text-[#166534] dark:text-[#86EFAC]'
+                          }`}
+                        >
+                          {activeSla.label}
+                        </div>
+                        <div className="text-[11px] text-neutral-400">
+                          Target: {formatDurationLong(activeSla.targetMinutes)}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-neutral-500">Category</span>
+                    <span className="font-medium text-[#252525] dark:text-neutral-200">
+                      {activeTicket.category}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-neutral-500">Channel</span>
+                    <span className="text-[#252525] dark:text-neutral-200">
+                      {activeTicket.channel}
+                    </span>
+                  </div>
+
+                  {activeTicket.customer.orderId && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-neutral-500">Order ID</span>
+                      <span className="font-mono text-[#252525] dark:text-neutral-200">
+                        #{activeTicket.customer.orderId}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-neutral-500">Created</span>
+                    <span className="font-mono text-[11px] text-neutral-600 dark:text-neutral-300">
+                      {formatShortDateTime(activeTicket.createdAt)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Direct link to full AI Analysis */}
+                {onOpenResultPage && (
+                  <div className="border-t border-[#E5E7EB] dark:border-[#262629] pt-4">
+                    <button
+                      type="button"
+                      onClick={() => onOpenResultPage(activeTicket.id)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#323236] bg-[#F4F4F5] dark:bg-[#1E1E21] hover:border-[#F07878] px-3 py-2 text-xs font-semibold text-[#252525] dark:text-white transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-[#E85D68]" />
+                      Open Full AI Analysis
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </aside>
+            )}
           </>
         )}
-      </div>
+      </section>
+
+      {/* Escalation Reason Modal */}
+      {activeTicket && (
+        <>
+          <ReasonModal
+            open={escalateModalOpen}
+            title={`Escalate ${activeTicket.id}?`}
+            description="Explain why this complaint needs supervisor or specialist team review."
+            label="Reason for escalation"
+            placeholder="e.g., Customer reported a duplicate charge requiring billing approval..."
+            confirmLabel="Escalate Ticket"
+            loading={saving}
+            onCancel={() => setEscalateModalOpen(false)}
+            onConfirm={(reason) => {
+              setEscalateModalOpen(false);
+              void handlePatch(
+                {
+                  escalationStatus: 'Escalated',
+                  escalationRequired: true,
+                  escalationReason: reason,
+                  actor: currentActor,
+                },
+                `Escalated ${activeTicket.id}`
+              );
+            }}
+          />
+
+          <ReasonModal
+            open={clearEscModalOpen}
+            title={`Clear escalation for ${activeTicket.id}?`}
+            description="Original escalation history is preserved. Clearing escalation does NOT mark the ticket as Resolved."
+            label="Reason for clearing escalation"
+            placeholder="e.g., Issue reviewed with Billing; continuing in normal support queue."
+            confirmLabel="Clear Escalation"
+            loading={saving}
+            onCancel={() => setClearEscModalOpen(false)}
+            onConfirm={(reason) => {
+              setClearEscModalOpen(false);
+              void handlePatch(
+                {
+                  escalationStatus: 'Resolved',
+                  escalationRequired: true,
+                  escalationReason: reason,
+                  actor: currentActor,
+                },
+                `Escalation cleared for ${activeTicket.id}`,
+                'Ticket status remains unchanged.'
+              );
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }

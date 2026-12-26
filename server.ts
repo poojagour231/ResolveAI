@@ -7,6 +7,7 @@ import {
   ActivityEntry,
   AgentAvailability,
   AgentOption,
+  AuthUser,
   COMPLAINT_CHANNELS,
   ComplaintChannel,
   ComplaintRecord,
@@ -26,11 +27,18 @@ import {
   allocateTicketId,
   buildHumanHandoffReport,
   createNotification,
+  createSession,
+  deleteSessionByToken,
+  findActiveSessionUser,
   generateId,
+  hashPassword,
   loadStore,
+  pruneExpiredSessions,
   saveStore,
   syncSlaBreachNotifications,
+  toPublicUser,
   updateStore,
+  verifyPassword,
 } from './server/storage';
 import {
   AIServiceError,
@@ -93,6 +101,49 @@ function aiRateLimit(req: Request, res: Response, next: NextFunction): void {
   aiRateWindow.set(key, timestamps);
   next();
 }
+
+// Bounded in-memory rate limiter for auth endpoints (brute-force protection)
+const authRateWindow = new Map<string, number[]>();
+function authRateLimit(req: Request, res: Response, next: NextFunction): void {
+  const key = req.ip || 'local';
+  const now = Date.now();
+  const windowMs = 60_000;
+  const maxRequests = 20;
+
+  if (authRateWindow.size > 500) {
+    for (const [k, list] of authRateWindow.entries()) {
+      const fresh = list.filter((t) => now - t < windowMs);
+      if (fresh.length === 0) authRateWindow.delete(k);
+      else authRateWindow.set(k, fresh);
+    }
+  }
+
+  const timestamps = (authRateWindow.get(key) ?? []).filter((t) => now - t < windowMs);
+  if (timestamps.length >= maxRequests) {
+    res.status(429).json({
+      error: 'Too many authentication attempts. Please wait a minute and try again.',
+      code: 'RATE_LIMITED',
+    });
+    return;
+  }
+  timestamps.push(now);
+  authRateWindow.set(key, timestamps);
+  next();
+}
+
+function extractBearerToken(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || typeof header !== 'string') return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match ? match[1].trim() : null;
+}
+
+const requestUserMap = new WeakMap<Request, AuthUser>();
+function getAuthUser(req: Request): AuthUser | undefined {
+  return requestUserMap.get(req);
+}
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function cleanStr(val: unknown, maxLen: number): string {
   if (typeof val !== 'string') return '';
@@ -159,6 +210,190 @@ export async function createResolveApp(options: CreateAppOptions = {}) {
       },
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Public aggregate stats for landing page (no PII or ticket text)
+  app.get('/api/public/stats', (_req, res) => {
+    const store = loadStore(storePath);
+    const total = store.complaints.length;
+    const resolved = store.complaints.filter((c) => c.status === 'Resolved').length;
+    const open = total - resolved;
+    const critical = store.complaints.filter((c) => c.finalUrgency === 'Critical').length;
+    const escalated = store.complaints.filter(
+      (c) => c.escalationRequired && c.escalationStatus !== 'None'
+    ).length;
+    res.json({
+      ticketCount: total,
+      openCount: open,
+      resolvedCount: resolved,
+      criticalCount: critical,
+      escalatedCount: escalated,
+      knowledgeCount: store.knowledgeBase.length,
+      agentCount: store.settings.agents.length,
+    });
+  });
+
+  // Authentication endpoints (real scrypt password hashing + opaque SHA-256 hashed server sessions)
+  app.get('/api/auth/status', (_req, res) => {
+    const store = loadStore(storePath);
+    res.json({
+      hasUsers: store.users.length > 0,
+      userCount: store.users.length,
+      passwordResetEmailConfigured: false,
+    });
+  });
+
+  app.post('/api/auth/register', authRateLimit, async (req, res, next) => {
+    try {
+      const name = cleanStr(req.body?.name, 80);
+      const email = cleanStr(req.body?.email, 160).toLowerCase();
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+      if (name.length < 2) {
+        res.status(400).json({
+          error: 'Full name must be at least 2 characters.',
+          code: 'VALIDATION_ERROR',
+        });
+        return;
+      }
+      if (!EMAIL_REGEX.test(email)) {
+        res.status(400).json({
+          error: 'Please enter a valid email address.',
+          code: 'VALIDATION_ERROR',
+        });
+        return;
+      }
+      if (password.length < 8 || password.length > 128) {
+        res.status(400).json({
+          error: 'Password must be between 8 and 128 characters.',
+          code: 'VALIDATION_ERROR',
+        });
+        return;
+      }
+
+      const result = await updateStore((store) => {
+        pruneExpiredSessions(store);
+        if (store.users.some((u) => u.email.toLowerCase() === email)) {
+          return { duplicate: true as const };
+        }
+        const isFirstUser = store.users.length === 0;
+        const userRecord = {
+          id: generateId('usr'),
+          name,
+          email,
+          role: isFirstUser ? ('Admin' as const) : ('Agent' as const),
+          passwordHash: hashPassword(password),
+          createdAt: new Date().toISOString(),
+        };
+        store.users.push(userRecord);
+        const token = createSession(store, userRecord.id);
+        return { duplicate: false as const, token, user: toPublicUser(userRecord) };
+      }, storePath);
+
+      if (result.duplicate) {
+        res.status(409).json({
+          error: 'An account with this email already exists. Please log in instead.',
+          code: 'EMAIL_EXISTS',
+        });
+        return;
+      }
+
+      res.status(201).json({ token: result.token, user: result.user });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/login', authRateLimit, async (req, res, next) => {
+    try {
+      const email = cleanStr(req.body?.email, 160).toLowerCase();
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+      if (!EMAIL_REGEX.test(email) || !password) {
+        res.status(400).json({
+          error: 'Please enter both a valid email address and your password.',
+          code: 'VALIDATION_ERROR',
+        });
+        return;
+      }
+
+      const result = await updateStore((store) => {
+        pruneExpiredSessions(store);
+        const userRecord = store.users.find((u) => u.email.toLowerCase() === email);
+        if (!userRecord || !verifyPassword(password, userRecord.passwordHash)) {
+          return null;
+        }
+        const token = createSession(store, userRecord.id);
+        return { token, user: toPublicUser(userRecord) };
+      }, storePath);
+
+      if (!result) {
+        res.status(401).json({
+          error: 'Invalid email or password.',
+          code: 'INVALID_CREDENTIALS',
+        });
+        return;
+      }
+
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/logout', async (req, res, next) => {
+    try {
+      const token = extractBearerToken(req);
+      if (token) {
+        await updateStore((store) => {
+          deleteSessionByToken(store, token);
+          pruneExpiredSessions(store);
+        }, storePath);
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ error: 'Authentication required.', code: 'UNAUTHORIZED' });
+      return;
+    }
+    const store = loadStore(storePath);
+    const user = findActiveSessionUser(store, token);
+    if (!user) {
+      res.status(401).json({ error: 'Session expired or invalid.', code: 'UNAUTHORIZED' });
+      return;
+    }
+    res.json({ user });
+  });
+
+  // Require valid Bearer session token for all workspace data and mutation routes
+  app.use('/api', (req, res, next) => {
+    if (
+      req.path === '/health' ||
+      req.path === '/public/stats' ||
+      req.path.startsWith('/auth/')
+    ) {
+      next();
+      return;
+    }
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ error: 'Authentication required.', code: 'UNAUTHORIZED' });
+      return;
+    }
+    const store = loadStore(storePath);
+    const user = findActiveSessionUser(store, token);
+    if (!user) {
+      res.status(401).json({ error: 'Session expired or invalid. Please sign in again.', code: 'UNAUTHORIZED' });
+      return;
+    }
+    requestUserMap.set(req, user);
+    next();
   });
 
   // Bootstrap workspace state
@@ -256,7 +491,7 @@ export async function createResolveApp(options: CreateAppOptions = {}) {
       const customerEmail = cleanStr(req.body?.customerEmail, 160);
       const orderId = cleanStr(req.body?.orderId, 80);
       const attachmentRef = cleanStr(req.body?.attachmentRef, 200);
-      const actor = cleanStr(req.body?.actor, 80) || 'Support Operator';
+      const actor = cleanStr(req.body?.actor, 80) || getAuthUser(req)?.name || 'Support Operator';
       const channelRaw = cleanStr(req.body?.channel, 30);
 
       if (title.length < 3) {
@@ -287,9 +522,40 @@ export async function createResolveApp(options: CreateAppOptions = {}) {
         ? (channelRaw as ComplaintChannel)
         : 'Other';
 
-      // Read a snapshot for AI prompt context before running async network call (lock-free)
+      const allowDuplicate = req.body?.allowDuplicate === true;
+
+      // Read a snapshot for duplicate check + AI prompt context before running async network call (lock-free)
       const snapshot = loadStore(storePath);
       const now = new Date().toISOString();
+
+      // Prevent accidental duplicate ticket creation from the same customer/order/text
+      const preCheckDuplicates = findDuplicateCandidates(
+        {
+          title,
+          description,
+          orderId,
+          customerEmail,
+          customerName,
+          createdAt: now,
+        },
+        snapshot.complaints
+      );
+      const confirmedDuplicates = preCheckDuplicates.filter(
+        (d) => d.relationship === 'confirmed_duplicate'
+      );
+      if (confirmedDuplicates.length > 0 && !allowDuplicate) {
+        const earliestOriginal = [...confirmedDuplicates].sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        )[0];
+        res.status(409).json({
+          error: `Possible duplicate complaint detected. A matching ticket (${earliestOriginal.ticketId}) already exists from the same customer${earliestOriginal.sameOrderId ? ` for order #${orderId}` : ''}. Open ${earliestOriginal.ticketId} or confirm if this should be submitted as a separate ticket.`,
+          code: 'CONFIRMED_DUPLICATE',
+          duplicateOf: earliestOriginal,
+          duplicates: confirmedDuplicates,
+        });
+        return;
+      }
+
       const originalContactAt = parseIsoOrFallback(req.body?.originalContactAt, now);
       const contactMs = new Date(originalContactAt).getTime();
       const nowMs = new Date(now).getTime();
@@ -323,7 +589,7 @@ export async function createResolveApp(options: CreateAppOptions = {}) {
       const modelUsed = analysis._modelUsed || getActiveModel();
       const result = await updateStore((store) => {
         const duplicateSuggestions = findDuplicateCandidates(
-          { title, description, orderId },
+          { title, description, orderId, customerEmail, customerName, createdAt: now },
           store.complaints
         );
 
@@ -529,7 +795,7 @@ export async function createResolveApp(options: CreateAppOptions = {}) {
       }
       const outcome = outcomeRaw as (typeof allowedOutcomes)[number];
       const customerFeedback = cleanStr(req.body?.customerFeedback, 1500);
-      const actor = cleanStr(req.body?.actor, 80) || 'Customer Verification';
+      const actor = cleanStr(req.body?.actor, 80) || getAuthUser(req)?.name || 'Customer Verification';
 
       if (outcome === 'Resolved') {
         const result = await updateStore((store) => {
@@ -727,7 +993,7 @@ export async function createResolveApp(options: CreateAppOptions = {}) {
   // Build / refresh structured Human Handoff Report
   app.post('/api/complaints/:id/handoff', async (req, res, next) => {
     try {
-      const actor = cleanStr(req.body?.actor, 80) || 'Support Operator';
+      const actor = cleanStr(req.body?.actor, 80) || getAuthUser(req)?.name || 'Support Operator';
       const result = await updateStore((store) => {
         const index = store.complaints.findIndex((c) => c.id === req.params.id);
         if (index === -1) return null;
@@ -807,7 +1073,7 @@ export async function createResolveApp(options: CreateAppOptions = {}) {
   app.patch('/api/complaints/:id', async (req, res, next) => {
     try {
       const ticketId = cleanStr(req.params.id, 60);
-      const actor = cleanStr(req.body?.actor, 80) || 'Support Operator';
+      const actor = cleanStr(req.body?.actor, 80) || getAuthUser(req)?.name || 'Support Operator';
 
       if (req.body?.status !== undefined) {
         const nextStatus = cleanStr(req.body.status, 40) as TicketStatus;
@@ -946,7 +1212,10 @@ export async function createResolveApp(options: CreateAppOptions = {}) {
           } else {
             ticket.escalationRequired = true;
             ticket.escalationStatus = requestedEscStatus;
-            ticket.escalationReason = reason;
+            // Preserve the original escalation reason when acknowledging, reviewing, or clearing
+            if (requestedEscStatus === 'Escalated' || !ticket.escalationReason) {
+              ticket.escalationReason = reason;
+            }
             if (ticket.escalationSource === 'None') {
               ticket.escalationSource = 'Manual';
             }
@@ -966,12 +1235,36 @@ export async function createResolveApp(options: CreateAppOptions = {}) {
               actor,
               timestamp: now,
             });
+            const actionLabel =
+              requestedEscStatus === 'Resolved'
+                ? 'Escalation Cleared'
+                : requestedEscStatus === 'Acknowledged'
+                  ? 'Escalation Acknowledged'
+                  : requestedEscStatus === 'In Review'
+                    ? 'Escalation Marked Under Review'
+                    : 'Escalation Status Changed';
+            const displayPrev =
+              prevEscStatus === 'None'
+                ? 'Not Escalated'
+                : prevEscStatus === 'In Review'
+                  ? 'Under Review'
+                  : prevEscStatus === 'Resolved'
+                    ? 'Escalation Cleared'
+                    : prevEscStatus;
+            const displayNext =
+              requestedEscStatus === 'None'
+                ? 'Not Escalated'
+                : requestedEscStatus === 'In Review'
+                  ? 'Under Review'
+                  : requestedEscStatus === 'Resolved'
+                    ? 'Escalation Cleared'
+                    : requestedEscStatus;
             newActivities.push({
               id: generateId('act'),
               ticketId: ticket.id,
-              action: 'Escalation Status Changed',
-              previousValue: prevEscStatus,
-              newValue: `${requestedEscStatus} (${reason})`,
+              action: actionLabel,
+              previousValue: displayPrev,
+              newValue: `${displayNext} (${reason})`,
               actor,
               timestamp: now,
             });
@@ -1151,7 +1444,7 @@ export async function createResolveApp(options: CreateAppOptions = {}) {
   app.post('/api/complaints/:id/notes', async (req, res, next) => {
     try {
       const content = cleanStr(req.body?.content, 2000);
-      const author = cleanStr(req.body?.author, 80) || 'Support Operator';
+      const author = cleanStr(req.body?.author, 80) || getAuthUser(req)?.name || 'Support Operator';
       if (!content) {
         res.status(400).json({ error: 'Internal note content cannot be empty.', code: 'VALIDATION_ERROR' });
         return;

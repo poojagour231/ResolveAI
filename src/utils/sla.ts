@@ -21,14 +21,15 @@ export function evaluateSla(
   if (complaint.status === 'Resolved') {
     const resolvedMs = complaint.resolvedAt ? new Date(complaint.resolvedAt).getTime() : nowMs;
     const elapsedMinutes = Math.max(0, Math.round((resolvedMs - createdMs) / 60_000));
+    const withinSla = elapsedMinutes <= targetMinutes;
     return {
       slaStartAt,
       targetMinutes,
       targetAt,
       elapsedMinutes,
-      remainingMinutes: 0,
+      remainingMinutes: Math.max(0, targetMinutes - elapsedMinutes),
       status: 'Resolved',
-      label: 'Resolved',
+      label: withinSla ? 'Within SLA' : `Resolved (${formatDuration(elapsedMinutes - targetMinutes)} late)`,
     };
   }
 
@@ -43,7 +44,7 @@ export function evaluateSla(
       elapsedMinutes,
       remainingMinutes,
       status: 'Breached',
-      label: `Breached by ${formatDuration(Math.abs(remainingMinutes))}`,
+      label: `Breached by ${formatDurationLong(Math.abs(remainingMinutes))}`,
     };
   }
 
@@ -56,7 +57,7 @@ export function evaluateSla(
       elapsedMinutes,
       remainingMinutes,
       status: 'At Risk',
-      label: `${formatDuration(remainingMinutes)} left`,
+      label: `${formatDurationLong(remainingMinutes)} remaining`,
     };
   }
 
@@ -67,7 +68,7 @@ export function evaluateSla(
     elapsedMinutes,
     remainingMinutes,
     status: 'On Track',
-    label: `${formatDuration(remainingMinutes)} left`,
+    label: `${formatDurationLong(remainingMinutes)} remaining`,
   };
 }
 
@@ -82,4 +83,25 @@ export function formatDuration(totalMinutes: number): string {
   const days = Math.floor(hours / 24);
   const remHours = hours % 24;
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+export function formatDurationLong(totalMinutes: number): string {
+  const mins = Math.max(0, Math.round(totalMinutes));
+  if (mins < 1) return 'less than 1 minute';
+  if (mins === 1) return '1 minute';
+  if (mins < 60) return `${mins} minutes`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) {
+    const hLabel = hours === 1 ? '1 hour' : `${hours} hours`;
+    if (remMins === 0) return hLabel;
+    const mLabel = remMins === 1 ? '1 minute' : `${remMins} minutes`;
+    return hours >= 4 ? hLabel : `${hLabel} ${mLabel}`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  const dLabel = days === 1 ? '1 day' : `${days} days`;
+  if (remHours === 0) return dLabel;
+  const hLabel = remHours === 1 ? '1 hour' : `${remHours} hours`;
+  return `${dLabel} ${hLabel}`;
 }
